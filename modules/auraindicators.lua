@@ -498,9 +498,6 @@ local function fetchAuraSlots(frame, type, isFriendly, filter)
 end
 
 local function scanAuras(frame, filter, type)
-	-- Slot iteration errors for every unit while auras are secret, the slot containers own the display there
-	if( aurasAreSecret() ) then return end
-
 	-- UnitIsFriend=true during duels, UnitIsEnemy=false for neutrals
 	-- Combine both: true only for actual friendlies (not neutrals, not duel targets)
 	local isEnemy = UnitIsEnemy(frame.unitSUF, "player")
@@ -510,28 +507,66 @@ local function scanAuras(frame, filter, type)
 	pcall(fetchAuraSlots, frame, type, isFriendly, filter)
 end
 
+-- The missing pass needs every aura it tracks, any other aura only matters while its indicator is enabled on some side
+local function canReachIndicator(db, key)
+	if( db.missing[key] ) then return true end
+
+	local auraConfig = Indicators.auraConfig[key]
+	local indicatorConfig = auraConfig and db.indicators[auraConfig.indicator]
+	return indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile)
+end
+
+local function queryConfiguredAura(frame, key)
+	local spellID = tonumber(key)
+	local okData, auraData
+	if( spellID and not ShadowUF.isForever ) then
+		okData, auraData = pcall(C_UnitAuras.GetUnitAuraBySpellID, frame.unitSUF, spellID)
+	else
+		local name = spellID and C_Spell.GetSpellName(spellID) or key
+		okData, auraData = pcall(C_UnitAuras.GetAuraDataBySpellName, frame.unitSUF, name, "HELPFUL")
+		if( not okData or not auraData ) then
+			okData, auraData = pcall(C_UnitAuras.GetAuraDataBySpellName, frame.unitSUF, name, "HARMFUL")
+		end
+	end
+
+	if( okData and auraData ) then
+		-- Whitelisted spells return real data, pcall covers stray secrets
+		pcall(processConfiguredAura, frame, auraData)
+	end
+end
+
 --No more slot iteration in combat, so each configured indicator aura is fetched directly by spell ID or name instead
 --These direct lookups only resolve whitelisted spells, but for those they keep working in combat
 --Safe to run after scanAuras (anything the scan already displayed is skipped by checkSpecificAura's priority guard)
 local function scanConfiguredAuras(frame)
-	if( not Indicators.auraConfig ) then return end
+	local db = ShadowUF.db.profile.auraIndicators
+	local missing, indicators, auraConfig = db.missing, db.indicators, Indicators.auraConfig
+	local nameQueried
 
-	for key in pairs(Indicators.auraConfig) do
-		local spellID = tonumber(key)
-		local okData, auraData
-		if( spellID and not ShadowUF.isForever ) then
-			okData, auraData = pcall(C_UnitAuras.GetUnitAuraBySpellID, frame.unitSUF, spellID)
-		else
-			local name = spellID and C_Spell.GetSpellName(spellID) or key
-			okData, auraData = pcall(C_UnitAuras.GetAuraDataBySpellName, frame.unitSUF, name, "HELPFUL")
-			if( not okData or not auraData ) then
-				okData, auraData = pcall(C_UnitAuras.GetAuraDataBySpellName, frame.unitSUF, name, "HARMFUL")
-			end
+	-- Per-frame gates (unit, caster, class, priority) stay in checkSpecificAura
+	-- The reach test is an inlined copy of canReachIndicator
+	for key in pairs(db.auras) do
+		local reachable = missing[key]
+		if( not reachable ) then
+			local config = auraConfig[key]
+			local indicatorConfig = config and indicators[config.indicator]
+			reachable = indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile)
 		end
 
-		if( okData and auraData ) then
-			-- Whitelisted spells return real data, pcall covers stray secrets
-			pcall(processConfiguredAura, frame, auraData)
+		if( reachable ) then
+			queryConfiguredAura(frame, key)
+			nameQueried = nameQueried or not tonumber(key)
+		end
+	end
+
+	-- A found aura resolves to its name entry first, so an ID key also answers for the entry configured under the spell's name
+	if( nameQueried ) then
+		for key in pairs(db.auras) do
+			local spellID = tonumber(key)
+			local name = spellID and not canReachIndicator(db, key) and C_Spell.GetSpellName(spellID)
+			if( name and db.auras[name] and canReachIndicator(db, name) ) then
+				queryConfiguredAura(frame, key)
+			end
 		end
 	end
 end
@@ -939,12 +974,14 @@ end
 function Indicators:UpdateAuras(frame)
 	-- Keep the slots on the current unit token and their visibility in sync with the restriction state
 	local slotContainer = frame.auraIndicators and frame.auraIndicators.slotContainer
+	-- Asked at most once per pass, nil until then
+	local reachable, state
 	if( slotContainer ) then
 		pcall(slotContainer.SetUnit, slotContainer, frame.unitSUF)
 
 		-- Out of the area of interest the candidate filters fail open and every aura lights every slot, silence the container there
 		if( frame.unitSUF and not frame.configMode ) then
-			local reachable = ShadowUF.IsUnitReachable(frame.unitSUF)
+			reachable = ShadowUF.IsUnitReachable(frame.unitSUF)
 			if( frame.auraIndicators.slotsReachable ~= reachable ) then
 				frame.auraIndicators.slotsReachable = reachable
 				pcall(slotContainer.SetEnabled, slotContainer, reachable)
@@ -953,7 +990,7 @@ function Indicators:UpdateAuras(frame)
 
 		-- Each slot only stays active on the side where its spell ID filter is enforced; units that can neither be helped nor harmed (cross-faction warmode off) mute both sides
 		if( frame.unitSUF and not frame.configMode and frame.auraIndicators.slotRecords ) then
-			local state = ShadowUF.GetUnitReactionState(frame.unitSUF)
+			state = ShadowUF.GetUnitReactionState(frame.unitSUF)
 			if( frame.auraIndicators.slotsAssist ~= state ) then
 				frame.auraIndicators.slotsAssist = state
 				for key, record in pairs(frame.auraIndicators.slotRecords) do
@@ -997,6 +1034,7 @@ function Indicators:UpdateAuras(frame)
 	end
 
 	for k in pairs(auraList) do auraList[k] = nil end
+	local isEnemy
 	for key, config in pairs(ShadowUF.db.profile.auraIndicators.indicators) do
 		local indicator = frame.auraIndicators[key]
 		if( indicator ) then
@@ -1005,7 +1043,8 @@ function Indicators:UpdateAuras(frame)
 			indicator.dispelName = nil
 			indicator.dispelHarmful = nil
 
-			if( UnitIsEnemy(frame.unitSUF, "player") ) then
+			if( isEnemy == nil ) then isEnemy = UnitIsEnemy(frame.unitSUF, "player") end
+			if( isEnemy ) then
 				indicator.enabled = config.hostile
 			else
 				indicator.enabled = config.friendly
@@ -1014,21 +1053,28 @@ function Indicators:UpdateAuras(frame)
 	end
 
 	-- Dead, offline or out of the area of interest there is no aura data to judge, and the missing pass would flag every tracked aura as absent
-	if( UnitIsDeadOrGhost(frame.unitSUF) or not UnitIsConnected(frame.unitSUF) or (not frame.configMode and not ShadowUF.IsUnitReachable(frame.unitSUF)) ) then
+	local noData = UnitIsDeadOrGhost(frame.unitSUF) or not UnitIsConnected(frame.unitSUF)
+	if( not noData and not frame.configMode ) then
+		if( reachable == nil ) then reachable = ShadowUF.IsUnitReachable(frame.unitSUF) end
+		noData = not reachable
+	end
+	if( noData ) then
 		self:UpdateIndicators(frame)
 		return
 	end
 
-	-- Scan auras (category indicators, empty in combat)
-	scanAuras(frame, "HELPFUL", "buffs")
-	scanAuras(frame, "HARMFUL", "debuffs")
+	-- Slot iteration errors for every unit while auras are secret, the slot containers own the display there
+	if( not aurasAreSecret() ) then
+		scanAuras(frame, "HELPFUL", "buffs")
+		scanAuras(frame, "HARMFUL", "debuffs")
+	end
 
 	-- Point-query configured auras (works in combat for non-secret spells)
 	scanConfiguredAuras(frame)
 
 	-- Check for any indicators that are triggered due to something missing
 	-- No point flagging a missing buff on a unit we can't even buff (RP NPCs, hostiles)
-	if( ShadowUF.GetUnitReactionState(frame.unitSUF) ~= "assist" ) then
+	if( (state or ShadowUF.GetUnitReactionState(frame.unitSUF)) ~= "assist" ) then
 		self:UpdateIndicators(frame)
 		return
 	end
