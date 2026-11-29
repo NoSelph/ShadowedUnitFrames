@@ -507,10 +507,8 @@ local function scanAuras(frame, filter, type)
 	pcall(fetchAuraSlots, frame, type, isFriendly, filter)
 end
 
--- The missing pass needs every aura it tracks, any other aura only matters while its indicator is enabled on some side
+-- An aura only matters while its indicator is enabled on some side, the missing pass draws on that same indicator
 local function canReachIndicator(db, key)
-	if( db.missing[key] ) then return true end
-
 	local auraConfig = Indicators.auraConfig[key]
 	local indicatorConfig = auraConfig and db.indicators[auraConfig.indicator]
 	return indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile)
@@ -546,11 +544,16 @@ local function scanConfiguredAuras(frame)
 	-- Per-frame gates (unit, caster, class, priority) stay in checkSpecificAura
 	-- The reach test is an inlined copy of canReachIndicator
 	for key in pairs(db.auras) do
-		local reachable = missing[key]
-		if( not reachable ) then
-			local config = auraConfig[key]
-			local indicatorConfig = config and indicators[config.indicator]
-			reachable = indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile)
+		local config = auraConfig[key]
+		local indicatorConfig = config and indicators[config.indicator]
+		local reachable = indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile)
+
+		-- A found aura resolves to its name entry first, so an ID key also answers for the entry configured under the spell's name
+		-- Query order settles ties between equal priorities, a missing ID key answering that way takes its turn here and the other ones go after the loop
+		if( not reachable and missing[key] ) then
+			local spellID = tonumber(key)
+			local name = spellID and C_Spell.GetSpellName(spellID)
+			reachable = name and db.auras[name] and canReachIndicator(db, name)
 		end
 
 		if( reachable ) then
@@ -559,11 +562,10 @@ local function scanConfiguredAuras(frame)
 		end
 	end
 
-	-- A found aura resolves to its name entry first, so an ID key also answers for the entry configured under the spell's name
 	if( nameQueried ) then
 		for key in pairs(db.auras) do
 			local spellID = tonumber(key)
-			local name = spellID and not canReachIndicator(db, key) and C_Spell.GetSpellName(spellID)
+			local name = spellID and not missing[key] and not canReachIndicator(db, key) and C_Spell.GetSpellName(spellID)
 			if( name and db.auras[name] and canReachIndicator(db, name) ) then
 				queryConfiguredAura(frame, key)
 			end
