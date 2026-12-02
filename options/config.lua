@@ -800,7 +800,7 @@ local function loadGeneralOptions()
 
 							-- Check if we need move over the visibility and positions info
 							layout.positions = layout.positions or CopyTable(ShadowUF.db.profile.positions)
-							layout.visibility = layout.visibility or CopyTable(ShadowUF.db.profile.positions)
+							layout.visibility = layout.visibility or CopyTable(ShadowUF.db.profile.visibility)
 
 							-- Now backup the profile
 							local currentLayout = ShadowUF.db:GetCurrentProfile()
