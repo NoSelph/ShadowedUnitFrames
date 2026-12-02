@@ -151,6 +151,15 @@ end
 -- Register a font string with the tag system
 local powerEvents = {["UNIT_POWER_UPDATE"] = true, ["UNIT_POWER_FREQUENT"] = true, ["UNIT_MAXPOWER"] = true}
 local frequencyCache = {}
+-- There's no way to tell if a secret string is empty, WrapString only puts the affixes on when there's something between them
+local function addAffixes(str, pre, ap)
+	if( issecretvalue(str) and type(str) == "string" ) then
+		return C_StringUtil.WrapString(str, pre, ap)
+	end
+
+	return (pre or "") .. str .. (ap or "")
+end
+
 local function createTagFunction(tags, resetCache)
 	if( tagPool[tags] and not resetCache ) then
 		return tagPool[tags], frequencyCache[tags]
@@ -185,17 +194,17 @@ local function createTagFunction(tags, resetCache)
 				if( pre and ap ) then
 					cachedFunc = function(...)
 						local str = tagFunc(...)
-						if( str ) then return pre .. str .. ap end
+						if( str ) then return addAffixes(str, pre, ap) end
 					end
 				elseif( pre ) then
 					cachedFunc = function(...)
 						local str = tagFunc(...)
-						if( str ) then return pre .. str end
+						if( str ) then return addAffixes(str, pre) end
 					end
 				elseif( ap ) then
 					cachedFunc = function(...)
 						local str = tagFunc(...)
-						if( str ) then return str .. ap end
+						if( str ) then return addAffixes(str, nil, ap) end
 					end
 				end
 
@@ -402,11 +411,13 @@ function ShadowUF:Hex(r, g, b)
 	return string.format("|cff%02x%02x%02x", r * 255, g * 255, b * 255)
 end
 
-local largeNumberOptions = {
-	{breakpoint = 100000000, abbreviation = "m", precision = 0},
-	{breakpoint = 1000000, abbreviation = "m", precision = 2},
-	{breakpoint = 1000, abbreviation = "k", precision = 1},
-}
+-- AbbreviateNumbers gives floor(number / significandDivisor) / fractionDivisor with the abbreviation after it
+-- abbreviationIsGlobal defaults to true, which reads the abbreviation as a global string name
+local largeNumberOptions = {config = CreateAbbreviateConfig({
+	{breakpoint = 100000000, abbreviation = "m", significandDivisor = 1000000, fractionDivisor = 1, abbreviationIsGlobal = false},
+	{breakpoint = 1000000, abbreviation = "m", significandDivisor = 10000, fractionDivisor = 100, abbreviationIsGlobal = false},
+	{breakpoint = 10000, abbreviation = "k", significandDivisor = 100, fractionDivisor = 10, abbreviationIsGlobal = false},
+})}
 
 function ShadowUF:FormatLargeNumber(number)
 	if( type(number) ~= "number" ) then return number end
@@ -432,10 +443,10 @@ function ShadowUF:FormatLargeNumber(number)
 	return string.format("%s", number) -- Secret fallback
 end
 
-local smartNumberOptions = {
-	{breakpoint = 100000000, abbreviation = "m", precision = 0},
-	{breakpoint = 1000000, abbreviation = "m", precision = 2},
-}
+local smartNumberOptions = {config = CreateAbbreviateConfig({
+	{breakpoint = 100000000, abbreviation = "m", significandDivisor = 1000000, fractionDivisor = 1, abbreviationIsGlobal = false},
+	{breakpoint = 1000000, abbreviation = "m", significandDivisor = 10000, fractionDivisor = 100, abbreviationIsGlobal = false},
+})}
 
 function ShadowUF:SmartFormatNumber(number)
 	if( type(number) ~= "number" ) then return number end
@@ -455,6 +466,23 @@ function ShadowUF:SmartFormatNumber(number)
 
 	if( success ) then return result end
 	return string.format("%s", number) -- Secret fallback
+end
+
+-- The digits sit in the link data where they're never drawn, the link still needs a text or the client prints its raw markup
+function ShadowUF:HideWhenZero(number, text)
+	return C_StringUtil.WrapString(C_StringUtil.TruncateWhenZero(number), "|H", "|h" .. text .. "|h")
+end
+
+-- At zero both wraps vanish and the fallback is all that's left, otherwise the fallback lands in the link data and the signed number is the text
+function ShadowUF:NumberOrFallback(number, sign, fallback)
+	local digits = C_StringUtil.TruncateWhenZero(number)
+	return C_StringUtil.WrapString(digits, "|H") .. (fallback or "") .. C_StringUtil.WrapString(digits, "|h" .. sign, "|h")
+end
+
+-- Same idea with a formatted text, the second batch of digits needs its own link and the sign is there so the first one has a text
+function ShadowUF:TextOrFallback(number, sign, text, fallback)
+	local digits = C_StringUtil.TruncateWhenZero(number)
+	return C_StringUtil.WrapString(digits, "|H") .. (fallback or "") .. C_StringUtil.WrapString(digits, "|h" .. sign .. "|h|H", "|h" .. text .. "|h")
 end
 
 -- UnitClass returns secrets when the unit's identity is secret (target/focus/boss in combat)
@@ -662,10 +690,6 @@ Tags.defaultTags = {
 
 		return state and state >= 3 and ShadowUF:Hex(GetThreatStatusColor(state))
 	end]],
-	--["unit:scaled:threat"] = [[function(unit, unitOwner, fontString)
-	--	local scaled = select(3, UnitDetailedThreatSituation(unit))
-	--	return scaled and string.format("%d%%", scaled)
-	--end]],
 	["scaled:threat"] = [[function(unit, unitOwner)
 		local scaled = select(3, UnitDetailedThreatSituation("player", "target"))
 		return scaled and string.format("%d%%", scaled)
@@ -957,7 +981,7 @@ Tags.defaultTags = {
 		-- 12.0: Use native API (handles secrets, returns UnitHealthMax - UnitHealth)
 		local missing = UnitHealthMissing(unit)
 		if issecretvalue(missing) then
-			return "-" .. ShadowUF:SafeFormatLargeNumber(missing)
+			return ShadowUF:HideWhenZero(missing, "-" .. ShadowUF:SafeFormatLargeNumber(missing))
 		end
 		if( missing <= 0 ) then return nil end
 		return "-" .. ShadowUF:SafeFormatLargeNumber(missing)
@@ -968,13 +992,11 @@ Tags.defaultTags = {
 		-- 12.0: Use native API (handles secrets, returns UnitPowerMax - UnitPower)
 		local missing = UnitPowerMissing(unit)
 		if issecretvalue(missing) then
-			return "-" .. ShadowUF:SafeFormatLargeNumber(missing)
+			return ShadowUF:HideWhenZero(missing, "-" .. ShadowUF:SafeFormatLargeNumber(missing))
 		end
 		if( missing <= 0 ) then return nil end
 		return "-" .. ShadowUF:SafeFormatLargeNumber(missing)
 	end]],
-	-- 12.0: can't distinguish 0 from non-0 deficit when secret, shows "-0" at full health or always name.
-	--[==[
 	["def:name"] = [[function(unit, unitOwner)
 		if( UnitIsDead(unit) ) then return ShadowUF.L["Dead"]
 		elseif( UnitIsGhost(unit) ) then return ShadowUF.L["Ghost"]
@@ -983,7 +1005,7 @@ Tags.defaultTags = {
 
 		local missing = UnitHealthMissing(unit)
 		if issecretvalue(missing) then
-			return "-" .. ShadowUF:SafeFormatLargeNumber(missing)
+			return ShadowUF:TextOrFallback(missing, "-", ShadowUF:SafeFormatLargeNumber(missing), ShadowUF.tagFunc.name(unit, unitOwner))
 		end
 		if missing > 0 then
 			return "-" .. ShadowUF:SafeFormatLargeNumber(missing)
@@ -991,7 +1013,6 @@ Tags.defaultTags = {
 
 		return ShadowUF.tagFunc.name(unit, unitOwner)
 	end]],
-	]==]--
 	["name"] = [[function(unit, unitOwner) return (UnitName(unitOwner)) end]],
 	["nsrt:name"] = [[function(unit, unitOwner)
 		local name = (UnitName(unitOwner))
@@ -1261,19 +1282,19 @@ Tags.defaultTags = {
 	["abs:incheal"] = [[function(unit, unitOwner, fontString)
 		local heal = UnitGetIncomingHeals(unit)
 		if not heal then return nil end
-		if issecretvalue(heal) then return string.format("%d", heal) end
+		if issecretvalue(heal) then return C_StringUtil.TruncateWhenZero(heal) end
 		return heal > 0 and string.format("%d", heal)
 	end]],
 	["incheal"] = [[function(unit, unitOwner, fontString)
 		local heal = UnitGetIncomingHeals(unit)
 		if not heal then return nil end
-		if issecretvalue(heal) then return ShadowUF:FormatLargeNumber(heal) end
+		if issecretvalue(heal) then return ShadowUF:HideWhenZero(heal, ShadowUF:FormatLargeNumber(heal)) end
 		return heal > 0 and ShadowUF:FormatLargeNumber(heal)
 	end]],
 	["incheal:name"] = [[function(unit, unitOwner, fontString)
 		local heal = UnitGetIncomingHeals(unit)
 		if heal then
-			if issecretvalue(heal) then return string.format("+%d", heal) end
+			if issecretvalue(heal) then return ShadowUF:NumberOrFallback(heal, "+", ShadowUF.tagFunc.name(unit, unitOwner, fontString)) end
 			if heal > 0 then return string.format("+%d", heal) end
 		end
 		return ShadowUF.tagFunc.name(unit, unitOwner, fontString)
@@ -1293,19 +1314,19 @@ Tags.defaultTags = {
 	["abs:incabsorb"] = [[function(unit, unitOwner, fontString)
 		local absorb = UnitGetTotalAbsorbs(unit)
 		if not absorb then return nil end
-		if issecretvalue(absorb) then return absorb end
+		if issecretvalue(absorb) then return C_StringUtil.TruncateWhenZero(absorb) end
 		return absorb > 0 and absorb
 	end]],
 	["incabsorb"] = [[function(unit, unitOwner, fontString)
 		local absorb = UnitGetTotalAbsorbs(unit)
 		if not absorb then return nil end
-		if issecretvalue(absorb) then return ShadowUF:FormatLargeNumber(absorb) end
+		if issecretvalue(absorb) then return ShadowUF:HideWhenZero(absorb, ShadowUF:FormatLargeNumber(absorb)) end
 		return absorb > 0 and ShadowUF:FormatLargeNumber(absorb)
 	end]],
 	["incabsorb:name"] = [[function(unit, unitOwner, fontString)
 		local absorb = UnitGetTotalAbsorbs(unit)
 		if absorb then
-			if issecretvalue(absorb) then return string.format("+%d", absorb) end
+			if issecretvalue(absorb) then return ShadowUF:NumberOrFallback(absorb, "+", ShadowUF.tagFunc.name(unit, unitOwner, fontString)) end
 			if absorb > 0 then return string.format("+%d", absorb) end
 		end
 		return ShadowUF.tagFunc.name(unit, unitOwner, fontString)
@@ -1313,13 +1334,13 @@ Tags.defaultTags = {
 	["abs:healabsorb"] = [[function(unit, unitOwner, fontString)
 		local absorb = UnitGetTotalHealAbsorbs(unit)
 		if not absorb then return nil end
-		if issecretvalue(absorb) then return absorb end
+		if issecretvalue(absorb) then return C_StringUtil.TruncateWhenZero(absorb) end
 		return absorb > 0 and absorb
 	end]],
 	["healabsorb"] = [[function(unit, unitOwner, fontString)
 		local absorb = UnitGetTotalHealAbsorbs(unit)
 		if not absorb then return nil end
-		if issecretvalue(absorb) then return ShadowUF:FormatLargeNumber(absorb) end
+		if issecretvalue(absorb) then return ShadowUF:HideWhenZero(absorb, ShadowUF:FormatLargeNumber(absorb)) end
 		return absorb > 0 and ShadowUF:FormatLargeNumber(absorb)
 	end]],
 	-- UnitGUID is SecretWhenUnitIdentityRestricted, GUID comparisons crash in combat. No workaround.
@@ -1415,7 +1436,7 @@ Tags.defaultEvents = {
 	["levelcolor"]				= "UNIT_LEVEL UNIT_FACTION PLAYER_LEVEL_UP",
 	["lvldifficulty"]			= "UNIT_LEVEL UNIT_FACTION PLAYER_LEVEL_UP",
 	["maxhp"]               	= "UNIT_MAXHEALTH",
-	-- ["def:name"]				= "UNIT_NAME_UPDATE UNIT_MAXHEALTH UNIT_HEALTH", -- 12.0: Disabled
+	["def:name"]				= "UNIT_NAME_UPDATE UNIT_MAXHEALTH UNIT_HEALTH",
 	["absmaxhp"]				= "UNIT_MAXHEALTH",
 	["maxpp"]               	= "SUF_POWERTYPE:CURRENT UNIT_MAXPOWER",
 	["absmaxpp"]				= "SUF_POWERTYPE:CURRENT UNIT_MAXPOWER",
@@ -1446,7 +1467,6 @@ Tags.defaultEvents = {
 	["scaled:threat"]			= "UNIT_THREAT_SITUATION_UPDATE",
 	["general:sit"]				= "UNIT_THREAT_SITUATION_UPDATE",
 	["color:gensit"]			= "UNIT_THREAT_SITUATION_UPDATE",
-	["unit:scaled:threat"]		= "UNIT_THREAT_SITUATION_UPDATE",
 	["unit:color:sit"]			= "UNIT_THREAT_SITUATION_UPDATE",
 	["unit:situation"]			= "UNIT_THREAT_SITUATION_UPDATE",
 	["monk:chipoints"]			= "SUF_POWERTYPE:CHI UNIT_POWER_FREQUENT",
@@ -1460,7 +1480,6 @@ Tags.defaultFrequents = {
 	["status:time"] = 1,
 	["pvp:time"] = 1,
 	["scaled:threat"] = 1,
-	["unit:scaled:threat"] = 1,
 	-- 12.0: Disabled
 	--["unit:raid:targeting"] = 0.50,
 	--["unit:raid:assist"] = 0.50,
@@ -1480,6 +1499,8 @@ Tags.defaultCategories = {
 	["abs:incheal"]				= "health",
 	["incheal"]					= "health",
 	["incheal:name"]			= "health",
+	["abs:healabsorb"]			= "health",
+	["healabsorb"]				= "health",
 	["smart:curmaxhp"]			= "health",
 	["smart:curmaxpp"]			= "health",
 	["afk"]						= "status",
@@ -1519,7 +1540,7 @@ Tags.defaultCategories = {
 	["curmaxpp"]				= "power",
 	["levelcolor"]				= "classification",
 	["lvldifficulty"]			= "classification",
-	-- ["def:name"]				= "health", -- 12.0: Disabled
+	["def:name"]				= "health",
 	["faction"]					= "classification",
 	["colorname"]				= "misc",
 	["nsrt:name"]				= "misc",
@@ -1552,7 +1573,6 @@ Tags.defaultCategories = {
 	["general:sit"]				= "playerthreat",
 	["color:gensit"]			= "playerthreat",
 	["color:aggro"]				= "playerthreat",
-	["unit:scaled:threat"]		= "threat",
 	["unit:color:sit"]			= "threat",
 	["unit:situation"]			= "threat",
 	["unit:color:aggro"]		= "threat",
@@ -1603,8 +1623,8 @@ Tags.defaultHelp = {
 	["level"]					= L["Level without any coloring."],
 	["maxhp"]					= L["Max health, uses a short format, 17750 is formatted as 17.7k, values below 10000 are formatted as is."],
 	["maxpp"]					= L["Max power, uses a short format, 16000 is formatted as 16k, values below 10000 are formatted as is."],
-	["missinghp"]				= L["Amount of health missing, if none is missing nothing is shown. Uses a short format, -18500 is shown as -18.5k, values below 10000 are formatted as is.|n|nIn combat, may show -0 at full health due to secret values."],
-	["missingpp"]				= L["Amount of power missing,  if none is missing nothing is shown. Uses a short format, -13850 is shown as 13.8k, values below 10000 are formatted as is.|n|nIn combat, may show -0 at full power due to secret values."],
+	["missinghp"]				= L["Amount of health missing, if none is missing nothing is shown. Uses a short format, -18500 is shown as -18.5k, values below 10000 are formatted as is."],
+	["missingpp"]				= L["Amount of power missing,  if none is missing nothing is shown. Uses a short format, -13850 is shown as 13.8k, values below 10000 are formatted as is."],
 	["name"]					= L["Unit name"],
 	["server"]					= L["Unit server, if they are from your server then nothing is shown."],
 	["surname"]					= L["Unit surname, empty when the game has no surnames."],
@@ -1619,7 +1639,7 @@ Tags.defaultHelp = {
 	["curmaxpp"]				= L["Current and maximum power, formatted as [curpp]/[maxpp]."],
 	["levelcolor"]				= L["Returns the color code based off of the units level compared to yours. If you cannot attack them then no color is returned."],
 	["lvldifficulty"]			= L["Level colored by the difficulty the game assigns to the unit for your character, like the default target frame. If you cannot attack them then no color is returned."],
-	-- ["def:name"]				= L["..."], -- 12.0: Disabled
+	["def:name"]				= L["When the unit is missing health, the [missinghp] tag is shown, when they are at full health then the [name] tag is shown. This lets you see -1000 when they are missing 1000 HP, but their name when they are not missing any."],
 	["faction"]					= L["Units alignment, Thrall will return Horde, Magni Bronzebeard will return Alliance."],
 	["colorname"]				= L["Unit name colored by class.|n|nIn combat, shows uncolored name on enemy units."],
 	["absolutepp"]				= L["Shows current and maximum power in absolute form, 18000 power will be showed as 18000 power."],
@@ -1649,7 +1669,6 @@ Tags.defaultHelp = {
 	["scaled:threat"]			= L["Returns a scaled threat percent of your aggro on your current target, always 0 - 100%."],
 	["general:sit"]				= L["Returns text based on your general threat situation on all units: Aggro for Aggro, High for being near to pulling aggro and Medium as a general warning."],
 	["color:gensit"]			= L["Returns a color code of your general threat situation on all units: Red for Aggro, Orange for High threat and Yellow to watch out."],
-	["unit:scaled:threat"]		= L["Returns the scaled threat percentage for the unit, if you put this on a party member you would see the percentage of how close they are to getting any from any hostile mobs. Always 0 - 100%.|nThis cannot be used on target of target or focus target types of units."],
 	["unit:color:sit"]			= L["Returns the color code for the units threat situation in general: Red for Aggro, Orange for High threat and Yellow to watch out.|nThis cannot be used on target of target or focus target types of units."],
 	["unit:situation"]			= L["Returns text based on the units general threat situation: Aggro for Aggro, High for being close to taking aggro, and Medium as a warning to be wary.|nThis cannot be used on target of target or focus target types of units."],
 	["unit:color:aggro"]		= L["Same as [unit:color:sit] except it only returns red if the unit has aggro, rather than transiting from yellow -> orange -> red."],
@@ -1672,7 +1691,6 @@ Tags.defaultNames = {
 	["incheal:name"]			= L["Incoming heal/Name"],
 	["abs:healabsorb"]			= L["Heal Absorb (Absolute)"],
 	["healabsorb"]				= L["Heal Absorb (Short)"],
-	["unit:scaled:threat"]		= L["Unit scaled threat"],
 	["unit:color:sit"]			= L["Unit colored situation"],
 	["unit:situation"]			= L["Unit situation name"],
 	["hp:color"]				= L["Health color"],
@@ -1723,7 +1741,7 @@ Tags.defaultNames = {
 	["curmaxpp"]				= L["Cur/Max Power (Short)"],
 	["levelcolor"]				= L["Level (Colored)"],
 	["lvldifficulty"]			= L["Level (Colored by difficulty)"],
-	-- ["def:name"]				= L["Deficit/Unit Name"], -- 12.0: Disabled
+	["def:name"]				= L["Deficit/Unit Name"],
 	["faction"]					= L["Unit faction"],
 	["colorname"]				= L["Unit name (Class colored)"],
 	["absolutepp"]				= L["Cur/Max power (Absolute)"],

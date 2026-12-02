@@ -265,8 +265,8 @@ L["Alternate Spell Name"] = "Nome de feitiço alternativo"
 L["Alternative hostile spell to use to check range."] = "Feitiço hostil alternativo para verificar o alcance."
 L["Alternatively friendly spell to use to check range."] = "Alternativamente, feitiço amigável para usar para verificar o alcance."
 L["Ammo"] = "Munições"
-L["Amount of health missing, if none is missing nothing is shown. Uses a short format, -18500 is shown as -18.5k, values below 10000 are formatted as is.|n|nIn combat, may show -0 at full health due to secret values."] = "Quantidade de vida em falta, se há 0 em falta nada é mostrado. Utiliza um formato curto, -18500 é mostrado como -18.5k, valores abaixo de 10000 são formatados assim mesmo.|n|nEm combate, pode mostrar -0 com vida cheia devido a valores secretos."
-L["Amount of power missing,  if none is missing nothing is shown. Uses a short format, -13850 is shown as 13.8k, values below 10000 are formatted as is.|n|nIn combat, may show -0 at full power due to secret values."] = "Quantidade de power em falta, se faltar 0 nada será mostrado. Usa um formato curto, -13850 é mostrado como 13.8k, valores abaixo de 10000 são formatados assim mesmo.|n|nEm combate, pode mostrar -0 com poder cheio devido a valores secretos."
+L["Amount of health missing, if none is missing nothing is shown. Uses a short format, -18500 is shown as -18.5k, values below 10000 are formatted as is."] = "Quantidade de vida em falta, se há 0 em falta nada é mostrado. Utiliza um formato curto, -18500 é mostrado como -18.5k, valores abaixo de 10000 são formatados assim mesmo."
+L["Amount of power missing,  if none is missing nothing is shown. Uses a short format, -13850 is shown as 13.8k, values below 10000 are formatted as is."] = "Quantidade de power em falta, se faltar 0 nada será mostrado. Usa um formato curto, -13850 é mostrado como 13.8k, valores abaixo de 10000 são formatados assim mesmo."
 L["Anchor point"] = "Ponto de ancoragem"
 L["Override General text settings"] = "Substituir configurações de texto Gerais"
 L["Use the text settings below instead of the ones from the General tab."] = "Usa as configurações de texto abaixo em vez das da aba Geral."
@@ -1501,7 +1501,6 @@ L["Returns text based on your general threat situation on all units: Aggro for A
 L["Returns text based on your threat situation with your target: Aggro for Aggro, High for being close to taking aggro, and Medium as a general warning to be wary."] = "Retorna o texto com base na situação de ameaça com seu alvo: Aggro para Aggro, Alto por estar perto de receber aggro e Médio como um aviso geral para ser cauteloso."
 L["Returns the color code based off of the units level compared to yours. If you cannot attack them then no color is returned."] = "Retorna o código de cores com base no nível das unidades comparado ao seu. Se você não puder atacá-los, nenhuma cor será retornada."
 L["Returns the color code for the units threat situation in general: Red for Aggro, Orange for High threat and Yellow to watch out.|nThis cannot be used on target of target or focus target types of units."] = "Retorna o código de cores para a situação de ameaça das unidades em geral: Vermelho para Aggro, Laranja para Alta ameaça e Amarelo para cuidado."
-L["Returns the scaled threat percentage for the unit, if you put this on a party member you would see the percentage of how close they are to getting any from any hostile mobs. Always 0 - 100%.|nThis cannot be used on target of target or focus target types of units."] = "Retorna a porcentagem de ameaça escalonada para a unidade. Se você colocar isso em um membro do grupo, verá a porcentagem de quão perto ele está de receber qualquer mob hostil. Sempre 0 - 100%.|nIsso não pode ser usado em tipos de unidades de alvo ou alvo de foco."
 L["Returns the units current form if they are a druid, Cat for Cat Form, Moonkin for Moonkin and so on."] = "Retorna a forma atual da unidade se ela for druida, Gato para Forma de Gato, Moonkin para Moonkin e assim por diante."
 L["Returns the units sex."] = [=[Retorna as unidades de sexo.
 
@@ -1946,9 +1945,6 @@ L["Unit name (Class colored)"] = [=[Nome da unidade (Classe colorida)
 L["Unit name colored by class.|n|nIn combat, shows uncolored name on enemy units."] = [=[Nome da unidade colorido por classe.|n|nEm combate, mostra o nome sem cor em unidades inimigas.
 
 ]=]
-L["Unit scaled threat"] = [=[Ameaça dimensionada pela unidade
-
-]=]
 L["Unit server"] = [=[Servidor de unidade
 
 ]=]
@@ -2010,7 +2006,7 @@ L["What group this aura belongs to, this is where you will find it when configur
 L["What type of auras should be enlarged, use the scaled aura size option to change the size."] = [=[Que tipo de auras deve ser ampliado, use a opção de tamanho de aura dimensionada para alterar o tamanho.
 
 ]=]
-L["When the unit is mising health, the [missinghp] tag is shown, when they are at full health then the [name] tag is shown. This lets you see -1000 when they are missing 1000 HP, but their name when they are not missing any.|n|nIn combat, health deficit only works on allied units."] = [=[Quando a unidade está com a saúde debilitada, a tag [missinghp] é mostrada, quando eles estão em plena saúde, a tag [name] é mostrada. Isso permite que você veja -1000 quando eles estão faltando 1000 HP, mas seu nome quando eles não estão faltando nenhum.|n|nEm combate, o déficit de vida funciona apenas em unidades aliadas.
+L["When the unit is missing health, the [missinghp] tag is shown, when they are at full health then the [name] tag is shown. This lets you see -1000 when they are missing 1000 HP, but their name when they are not missing any."] = [=[Quando a unidade está com a saúde debilitada, a tag [missinghp] é mostrada, quando eles estão em plena saúde, a tag [name] é mostrada. Isso permite que você veja -1000 quando eles estão faltando 1000 HP, mas seu nome quando eles não estão faltando nenhum.
 
 ]=]
 L["When to color the empty bar by reaction, overriding the default color by option."] = [=[Quando colorir a barra vazia por reação, substituindo a cor padrão por opção.
