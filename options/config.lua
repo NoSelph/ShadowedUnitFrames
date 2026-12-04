@@ -773,6 +773,8 @@ local function loadGeneralOptions()
 						get = false,
 						disabled = function() return ShadowUF.db:GetCurrentProfile() == "Import Backup" end,
 						set = function(info, import)
+							layoutData.error = nil
+
 							local layout, err = loadstring(string.format([[return %s]], import))
 							if( err ) then
 								layoutData.error = string.format(L["Failed to import layout, error:|n|n%s"], err)
@@ -4406,22 +4408,31 @@ local function loadUnitOptions()
 								set = function(info, value)
 									setUnit(info, value)
 									local unit = info[2]
-									if( unit == "player" ) then
-										if( ShadowUF.Units.unitFrames.pet ) then
-											ShadowUF.Units.unitFrames.pet:SetAttribute("disableVehicleSwap", ShadowUF.db.profile.units[unit].disableVehicle)
-										end
 
-										if( ShadowUF.Units.unitFrames.player ) then
-											ShadowUF.Units:CheckVehicleStatus(ShadowUF.Units.unitFrames.player)
-										end
-									elseif( unit == "party" ) then
-										for frame in pairs(ShadowUF.Units.unitFrames) do
-											if( frame.unitType == "partypet" ) then
-												frame:SetAttribute("disableVehicleSwap", ShadowUF.db.profile.units[unit].disableVehicle)
-											elseif( frame.unitType == "party" ) then
-												ShadowUF.Units:CheckVehicleStatus(frame)
+									-- The pet frames are protected, their attribute can't change in combat
+									local function apply()
+										if( unit == "player" ) then
+											if( ShadowUF.Units.unitFrames.pet ) then
+												ShadowUF.Units.unitFrames.pet:SetAttribute("disableVehicleSwap", ShadowUF.db.profile.units[unit].disableVehicle)
+											end
+
+											if( ShadowUF.Units.unitFrames.player ) then
+												ShadowUF.Units:CheckVehicleStatus(ShadowUF.Units.unitFrames.player)
+											end
+										elseif( unit == "party" ) then
+											for frame in pairs(ShadowUF.Units.frameList) do
+												if( frame.unitType == "partypet" ) then
+													frame:SetAttribute("disableVehicleSwap", ShadowUF.db.profile.units[unit].disableVehicle)
+												elseif( frame.unitType == "party" ) then
+													ShadowUF.Units:CheckVehicleStatus(frame)
+												end
 											end
 										end
+									end
+									if( InCombatLockdown() ) then
+										ShadowUF:DeferUntilRegen("vehicleSwap" .. unit, apply, L["Unit changes will be applied after combat."])
+									else
+										apply()
 									end
 								end,
 								arg = "disableVehicle",
