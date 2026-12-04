@@ -12,9 +12,11 @@ L["%s member"] = "%s membro"
 L["0 removes the cap (uses the frame's rows and icons per row)."] = "0 remove o limite (usa as fileiras e ícones por fileira do quadro)."
 L["A"] = "A"
 L["A filter with this name already exists."] = "Já existe um filtro com esse nome."
+L["A spell name covers every rank you know, including ranks you learn later. A spell ID, a link or a dragged spell covers that rank only."] = "Um nome de feitiço abrange todos os graus que você conhece, incluindo os que aprender depois. Um ID de feitiço, um link ou um feitiço arrastado abrange apenas aquele grau."
 L["Accepts a spell ID, a spell link (shift-click a spell) or an exact spell name. You can also drag a spell from the spellbook onto this field. Spell names only resolve for spells your character currently knows; use the spell ID for anything else."] = "Aceita um ID de feitiço, um link de feitiço (shift-clique) ou o nome exato. Você também pode arrastar um feitiço do livro de feitiços para este campo. Nomes só funcionam para feitiços que seu personagem conhece; use o ID para o resto."
 L["Add section"] = "Adicionar seção"
 L["Added %s (#%d)."] = "%s (#%d) adicionado."
+L["Added %s."] = "%s adicionado."
 L["Adds an Essence bar for Evokers."] = "Adiciona uma barra de essência para conjurantes."
 L["Adds another filter to this frame, shown after the previous sections. Overlaps are removed automatically."] = "Adiciona outro filtro a este quadro, mostrado após as seções anteriores. Sobreposições são removidas automaticamente."
 L["Adds the spell ID to aura tooltips, handy for filling the spell fields of custom filters and aura indicators."] = "Adiciona o ID do feitiço às dicas de auras, útil para preencher os campos de feitiço dos filtros personalizados e indicadores de auras."
@@ -780,6 +782,7 @@ L["Events"] = "Eventos"
 L["Events that should be used to trigger an update of this tag. Separate each event with a single space."] = [=[Eventos que devem ser usados para disparar uma atualização dessa marca. Separe cada evento com um único espaço.
 
 ]=]
+L["Every rank you know"] = "Todos os graus que você conhece"
 L["Everywhere else"] = [=[Em qualquer outro lugar
 
 ]=]
@@ -1872,6 +1875,8 @@ L["This filter has no auras in it, you will have to add some using the dialog ab
 L["This is a good guide on how to get started with programming in Lua, while you do not need to read the entire thing it is a helpful for understanding the basics of Lua syntax and API's."] = [=[Este é um bom guia sobre como começar a programar em Lua, enquanto você não precisa ler a coisa toda, é útil para entender o básico de sintaxe Lua e API's.
 
 ]=]
+L["This rank only"] = "Apenas este grau"
+L["This spell is already listed."] = "Este feitiço já está na lista."
 L["This unit depends on another to work, disabling %s will disable %s."] = [=[Essa unidade depende de outra para funcionar, desabilitar %s desabilitará %s.
 
 ]=]

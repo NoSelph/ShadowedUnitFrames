@@ -245,7 +245,7 @@ function ShadowUF:CheckUpgrade()
 		local auras = self.db.profile.auraIndicators.auras
 		if( missing ) then
 			for aura in pairs(missing) do
-				local ok, secrecy = pcall(C_Secrets.GetSpellAuraSecrecy, tonumber(aura) or aura)
+				local ok, secrecy = pcall(C_Secrets.GetSpellAuraSecrecy, self.modules.auraIndicators.GetAuraKeySpellID(aura) or aura)
 				if( ok and secrecy ~= Enum.SecrecyLevel.NeverSecret ) then
 					missing[aura] = nil
 					if( auras and auras[aura] ) then

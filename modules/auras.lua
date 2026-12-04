@@ -730,6 +730,51 @@ local function buildSections(auraType, config)
 	return sections
 end
 
+-- Forever keeps one spell ID per rank and an aura carries the rank that was cast, so an entry made from a spell name stands for every rank the spellbook lists under that name
+-- The index is built on the first lookup and dropped when the spellbook changes
+local spellbookRanks
+function Auras:GetSpellbookRanks(name)
+	if( not spellbookRanks ) then
+		spellbookRanks = {}
+
+		local bank = Enum.SpellBookSpellBank.Player
+		for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
+			local lineInfo = C_SpellBook.GetSpellBookSkillLineInfo(line)
+			if( lineInfo ) then
+				for index = lineInfo.itemIndexOffset + 1, lineInfo.itemIndexOffset + lineInfo.numSpellBookItems do
+					local info = C_SpellBook.GetSpellBookItemInfo(index, bank)
+					if( info and info.itemType == Enum.SpellBookItemType.Spell and info.name and info.spellID ) then
+						spellbookRanks[info.name] = spellbookRanks[info.name] or {}
+						spellbookRanks[info.name][info.spellID] = true
+					end
+				end
+			end
+		end
+	end
+
+	return name and spellbookRanks[name]
+end
+
+-- custom.ranks lists the entries of a filter made from a spell name, each kept under the ID of one rank of its spell
+-- custom.spells lists the entries made from an ID, both lists are independent
+local function filterSpells(custom)
+	local spells = custom.spells
+	if( not ShadowUF.isForever or not custom.ranks ) then return spells end
+
+	local expanded = CopyTable(spells)
+	for spellID in pairs(custom.ranks) do
+		expanded[spellID] = true
+
+		local ranks = Auras:GetSpellbookRanks(C_Spell.GetSpellName(spellID))
+		if( ranks ) then
+			for id in pairs(ranks) do
+				expanded[id] = true
+			end
+		end
+	end
+	return expanded
+end
+
 -- Numeric keys only, the zone assignment scopes where it applies
 local function buildSpellIDMap(filterList)
 	if( not filterList ) then return nil end
@@ -1394,7 +1439,7 @@ function Auras:UpdateContainerCandidateFilters(frame)
 					local custom = section.customFilter and customFilters[section.customFilter]
 					if( custom and custom.mode ~= "exclude" and custom.spells ) then
 						allCustomSpells = allCustomSpells or {}
-						for spellID in pairs(custom.spells) do
+						for spellID in pairs(filterSpells(custom)) do
 							allCustomSpells[spellID] = true
 						end
 					end
@@ -1404,22 +1449,23 @@ function Auras:UpdateContainerCandidateFilters(frame)
 				for index, section in ipairs(group.containerSections) do
 					local include, exclude
 					local custom = section.customFilter and customFilters[section.customFilter]
-					if( custom and custom.spells ) then
+					local spells = custom and custom.spells and filterSpells(custom)
+					if( spells ) then
 						if( custom.mode == "exclude" ) then
-							exclude = CopyTable(custom.spells)
+							exclude = CopyTable(spells)
 							if( allCustomSpells ) then
 								for spellID in pairs(allCustomSpells) do
 									exclude[spellID] = true
 								end
 							end
 						else
-							include = custom.spells
+							include = spells
 							exclude = carriedExcludes and CopyTable(carriedExcludes) or nil
 						end
 					else
 						-- Zone-assigned lists apply on their own, the assignment (zone x unit type) is the opt-in
-						include = buildSpellIDMap(whitelist)
-						exclude = buildSpellIDMap(blacklist)
+						include = buildSpellIDMap(whitelist and filterSpells(whitelist))
+						exclude = buildSpellIDMap(blacklist and filterSpells(blacklist))
 						if( allCustomSpells ) then
 							exclude = exclude and CopyTable(exclude) or {}
 							for spellID in pairs(allCustomSpells) do
@@ -1446,9 +1492,9 @@ function Auras:UpdateContainerCandidateFilters(frame)
 					end
 					pcall(group.container.SetAuraGroupCandidateFilters, group.container, "section" .. index, filters)
 
-					if( custom and custom.mode ~= "exclude" and custom.spells ) then
+					if( spells and custom.mode ~= "exclude" ) then
 						carriedExcludes = carriedExcludes or {}
-						for spellID in pairs(custom.spells) do
+						for spellID in pairs(spells) do
 							carriedExcludes[spellID] = true
 						end
 					end
@@ -2022,13 +2068,66 @@ function Auras:UpdateFilter(frame)
 	local black = ShadowUF.db.profile.filters.zoneblack[zone .. frame.unitType]
 	local whiteList = white and customs[white]
 	local blackList = black and customs[black]
-	frame.auras.whitelist = (whiteList and whiteList.mode ~= "exclude") and whiteList.spells or filterDefault
-	frame.auras.blacklist = (blackList and blackList.mode == "exclude") and blackList.spells or filterDefault
+	frame.auras.whitelist = (whiteList and whiteList.mode ~= "exclude" and whiteList.spells) and whiteList or nil
+	frame.auras.blacklist = (blackList and blackList.mode == "exclude" and blackList.spells) and blackList or nil
 
 	-- Push the zone filters onto the containers as candidate filters
 	if( hasContainers ) then
 		self:UpdateContainerCandidateFilters(frame)
 	end
+end
+
+-- A learned rank changes the ID sets behind the name entries, so filters and indicator slots are pushed again
+-- The event can fire in bursts, one coalesced pass out of combat covers every frame
+if( ShadowUF.isForever ) then
+	local dirty, scheduled
+	local function refreshRanks()
+		scheduled = nil
+		if( InCombatLockdown() ) then
+			dirty = true
+			return
+		end
+		dirty = nil
+
+		local rankFilters
+		for _, custom in pairs(ShadowUF.db.profile.customFilters or filterDefault) do
+			if( custom.ranks ) then
+				rankFilters = true
+				break
+			end
+		end
+
+		local indicators = ShadowUF.modules.auraIndicators
+		for frame in pairs(ShadowUF.Units.frameList) do
+			if( rankFilters and hasContainers and frame.auras ) then
+				Auras:UpdateContainerCandidateFilters(frame)
+			end
+			if( frame.auraIndicators ) then
+				indicators:BuildIndicatorSlots(frame)
+			end
+		end
+	end
+	local function schedule()
+		if( scheduled ) then return end
+		scheduled = true
+		C_Timer.After(1, refreshRanks)
+	end
+
+	local spellbookWatcher = CreateFrame("Frame")
+	spellbookWatcher:RegisterEvent("SPELLS_CHANGED")
+	spellbookWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+	spellbookWatcher:SetScript("OnEvent", function(_, event)
+		if( event == "SPELLS_CHANGED" ) then
+			spellbookRanks = nil
+			if( InCombatLockdown() ) then
+				dirty = true
+			else
+				schedule()
+			end
+		elseif( dirty ) then
+			schedule()
+		end
+	end)
 end
 
 

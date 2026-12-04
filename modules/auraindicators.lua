@@ -150,39 +150,28 @@ end})
 
 local playerUnits = {player = true, vehicle = true, pet = true}
 
--- Forever keeps one spell ID per rank and an aura carries the rank that was cast, so an entry keyed by one ID has to match every rank
--- The player's spellbook lists every known rank under the same name, that set feeds the slot filters and aliases each rank back to the configured key
+-- On Forever the options key an entry added by ID as rank:ID, it only matches that spell ID and can sit next to the entry made from the spell's name
+-- An entry keyed by a plain ID stands for every rank the spellbook lists under its name (Auras:GetSpellbookRanks)
+-- That set feeds the slot filters and aliases each rank back to the configured key
 local rankAlias = {}
 local rankSets = {}
-local spellbookByName
 
-local function refreshSpellbookRanks()
-	spellbookByName = {}
-	local bank = Enum.SpellBookSpellBank.Player
-	for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
-		local lineInfo = C_SpellBook.GetSpellBookSkillLineInfo(line)
-		if( lineInfo ) then
-			for index = lineInfo.itemIndexOffset + 1, lineInfo.itemIndexOffset + lineInfo.numSpellBookItems do
-				local info = C_SpellBook.GetSpellBookItemInfo(index, bank)
-				if( info and info.itemType == Enum.SpellBookItemType.Spell and info.name and info.spellID ) then
-					spellbookByName[info.name] = spellbookByName[info.name] or {}
-					spellbookByName[info.name][info.spellID] = true
-				end
-			end
-		end
-	end
+local function auraKeySpellID(key)
+	local rank = type(key) == "string" and string.match(key, "^rank:(%d+)$")
+	if( rank ) then return tonumber(rank), true end
+	return tonumber(key), false
 end
+Indicators.GetAuraKeySpellID = auraKeySpellID
 
 local function refreshRankAliases()
 	wipe(rankAlias)
 	wipe(rankSets)
 	if( not ShadowUF.isForever ) then return end
-	if( not spellbookByName ) then refreshSpellbookRanks() end
 
+	local auras = ShadowUF.modules.auras
 	for key in pairs(ShadowUF.db.profile.auraIndicators.auras) do
-		local spellID = tonumber(key)
-		local name = spellID and C_Spell.GetSpellName(spellID) or key
-		local ranks = name and spellbookByName[name]
+		local spellID, singleRank = auraKeySpellID(key)
+		local ranks = not singleRank and auras:GetSpellbookRanks(spellID and C_Spell.GetSpellName(spellID) or key)
 		if( ranks ) then
 			rankSets[key] = ranks
 			for id in pairs(ranks) do
@@ -384,12 +373,7 @@ local function checkFilterAura(frame, type, isFriendly, name, texture, count, au
 	return applied
 end
 
-local function checkSpecificAura(frame, type, name, texture, count, auraType, duration, endTime, caster, isRemovable, nameplateShowPersonal, spellID, canApplyAura, isBossDebuff, auraInstanceID)
-	-- Not relevant
-	local auras = ShadowUF.db.profile.auraIndicators.auras
-	local key = (auras[name] and name) or (auras[tostring(spellID)] and tostring(spellID)) or rankAlias[tostring(spellID)]
-	if( not key ) then return end
-
+local function applySpecificAura(frame, key, type, name, texture, count, auraType, duration, endTime, caster, spellID, auraInstanceID)
 	local auraConfig = Indicators.auraConfig[key]
 
 	-- Only player auras
@@ -403,7 +387,8 @@ local function checkSpecificAura(frame, type, name, texture, count, auraType, du
 	if( auraConfig.missing ) then return end
 
 	-- Disabled on a class level
-	if( ShadowUF.db.profile.auraIndicators.disabled[playerClass][name] or ShadowUF.db.profile.auraIndicators.disabled[playerClass][tostring(spellID)] ) then return end
+	local disabled = ShadowUF.db.profile.auraIndicators.disabled[playerClass]
+	if( disabled[key] or disabled[name] or disabled[tostring(spellID)] ) then return end
 	-- Disabled aura group by unit
 	if( ShadowUF.db.profile.units[frame.unitType].auraIndicators[auraConfig.group] ) then return end
 
@@ -435,6 +420,20 @@ local function checkSpecificAura(frame, type, name, texture, count, auraType, du
 	indicator.dispelHarmful = type == "debuffs"
 
 	return true
+end
+
+local function checkSpecificAura(frame, type, name, texture, count, auraType, duration, endTime, caster, isRemovable, nameplateShowPersonal, spellID, canApplyAura, isBossDebuff, auraInstanceID)
+	local auras = ShadowUF.db.profile.auraIndicators.auras
+	local key = (auras[name] and name) or (auras[tostring(spellID)] and tostring(spellID)) or rankAlias[tostring(spellID)]
+	local applied = key and applySpecificAura(frame, key, type, name, texture, count, auraType, duration, endTime, caster, spellID, auraInstanceID)
+
+	-- The entry made for this very rank answers on top of the one covering every rank
+	local rankKey = ShadowUF.isForever and spellID and "rank:" .. spellID
+	if( rankKey and auras[rankKey] ) then
+		applied = applySpecificAura(frame, rankKey, type, name, texture, count, auraType, duration, endTime, caster, spellID, auraInstanceID) or applied
+	end
+
+	return applied
 end
 
 local auraList = {}
@@ -515,9 +514,9 @@ local function canReachIndicator(db, key)
 end
 
 local function queryConfiguredAura(frame, key)
-	local spellID = tonumber(key)
+	local spellID, singleRank = auraKeySpellID(key)
 	local okData, auraData
-	if( spellID and not ShadowUF.isForever ) then
+	if( spellID and (singleRank or not ShadowUF.isForever) ) then
 		okData, auraData = pcall(C_UnitAuras.GetUnitAuraBySpellID, frame.unitSUF, spellID)
 	else
 		local name = spellID and C_Spell.GetSpellName(spellID) or key
@@ -558,7 +557,7 @@ local function scanConfiguredAuras(frame)
 
 		if( reachable ) then
 			queryConfiguredAura(frame, key)
-			nameQueried = nameQueried or not tonumber(key)
+			nameQueried = nameQueried or not auraKeySpellID(key)
 		end
 	end
 
@@ -742,8 +741,7 @@ function Indicators:BuildIndicatorSlots(frame)
 	if( unitConfig and unitConfig.enabled ) then
 		-- Collect spell ID-keyed indicator auras eligible for combat slots
 		for key in pairs(ShadowUF.db.profile.auraIndicators.auras) do
-			local spellID = tonumber(key)
-			local auraConfig = spellID and Indicators.auraConfig[key]
+			local auraConfig = auraKeySpellID(key) and Indicators.auraConfig[key]
 			if( auraConfig and not auraConfig.missing
 				and not ShadowUF.db.profile.auraIndicators.disabled[playerClass][key]
 				and not unitConfig[auraConfig.group] ) then
@@ -751,8 +749,8 @@ function Indicators:BuildIndicatorSlots(frame)
 				if( indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile) and frame.auraIndicators[auraConfig.indicator] ) then
 					tracked = tracked or {}
 					signatureParts = signatureParts or {}
-					tracked[spellID] = auraConfig
-					table.insert(signatureParts, spellID .. "@" .. rankSignature(key) .. "@" .. auraConfig.indicator .. "@" .. tostring(auraConfig.player) .. "@" .. tostring(auraConfig.icon) .. "@" .. tostring(auraConfig.duration) .. "@" .. tostring(indicatorConfig.showStack) .. "@" .. tostring(auraConfig.priority) .. "@" .. tostring(indicatorConfig.friendly) .. "@" .. tostring(indicatorConfig.hostile))
+					tracked[key] = auraConfig
+					table.insert(signatureParts, key .. "@" .. rankSignature(key) .. "@" .. auraConfig.indicator .. "@" .. tostring(auraConfig.player) .. "@" .. tostring(auraConfig.icon) .. "@" .. tostring(auraConfig.duration) .. "@" .. tostring(indicatorConfig.showStack) .. "@" .. tostring(auraConfig.priority) .. "@" .. tostring(indicatorConfig.friendly) .. "@" .. tostring(indicatorConfig.hostile))
 				end
 			end
 		end
@@ -804,10 +802,12 @@ function Indicators:BuildIndicatorSlots(frame)
 	-- Each slot gets a 2-level band (button + its child cooldown) so a lower slot's swipe can never bleed through the icon drawn above it, even when priorities are equal (deterministic key tiebreak)
 	local descriptors = {}
 	if( tracked ) then
-		for spellID, auraConfig in pairs(tracked) do
+		for auraKey, auraConfig in pairs(tracked) do
+			local spellID, singleRank = auraKeySpellID(auraKey)
+			local slotName = singleRank and "rank" or "spell"
 			local indicatorConfig = ShadowUF.db.profile.auraIndicators.indicators[auraConfig.indicator]
 			local candidateFilters = { includeSpellIDs = { [spellID] = true } }
-			for id in pairs(rankSets[tostring(spellID)] or {}) do candidateFilters.includeSpellIDs[id] = true end
+			for id in pairs(rankSets[auraKey] or {}) do candidateFilters.includeSpellIDs[id] = true end
 			-- Self-cast scoping rides the PLAYER token, the isFromPlayerOrPlayerPet candidate only discriminates non-secret auras (legacy OOC path compares the caster itself)
 			local playerToken = auraConfig.player and "|PLAYER" or ""
 
@@ -817,7 +817,7 @@ function Indicators:BuildIndicatorSlots(frame)
 				table.insert(descriptors, {
 					indicator = auraConfig.indicator,
 					priority = auraConfig.priority or 0,
-					key = "spellh" .. spellID,
+					key = slotName .. "h" .. spellID,
 					filter = "HELPFUL" .. playerToken,
 					activeWhen = "assist",
 					display = { icon = auraConfig.icon, r = auraConfig.r, g = auraConfig.g, b = auraConfig.b, duration = auraConfig.duration, showStack = indicatorConfig.showStack },
@@ -828,7 +828,7 @@ function Indicators:BuildIndicatorSlots(frame)
 				table.insert(descriptors, {
 					indicator = auraConfig.indicator,
 					priority = auraConfig.priority or 0,
-					key = "spelld" .. spellID,
+					key = slotName .. "d" .. spellID,
 					filter = "HARMFUL" .. playerToken,
 					activeWhen = "noassist",
 					display = { icon = auraConfig.icon, r = auraConfig.r, g = auraConfig.g, b = auraConfig.b, duration = auraConfig.duration, showStack = indicatorConfig.showStack },
@@ -1081,7 +1081,20 @@ function Indicators:UpdateAuras(frame)
 		return
 	end
 	for name in pairs(ShadowUF.db.profile.auraIndicators.missing) do
-		if( not auraList[name] and self.auraConfig[name] ) then
+		-- An entry standing for every known rank is satisfied by any of them
+		local spellID, singleRank = auraKeySpellID(name)
+		local present = auraList[singleRank and tostring(spellID) or name]
+		local ranks = not present and rankSets[name]
+		if( ranks ) then
+			for id in pairs(ranks) do
+				if( auraList[tostring(id)] ) then
+					present = true
+					break
+				end
+			end
+		end
+
+		if( not present and self.auraConfig[name] ) then
 			local aura = self.auraConfig[name]
 			local indicator = frame.auraIndicators[aura.indicator]
 			if( indicator and indicator.enabled and aura.priority > indicator.priority and not ShadowUF.db.profile.auraIndicators.disabled[playerClass][name] ) then
@@ -1100,44 +1113,4 @@ function Indicators:UpdateAuras(frame)
 
 	-- Now force the indicators to update
 	self:UpdateIndicators(frame)
-end
-
--- A new rank changes the ID set behind the slot filters
--- The event can fire in bursts, so one coalesced pass out of combat rebuilds every frame
-if( ShadowUF.isForever ) then
-	local dirty, scheduled
-	local function rebuildRankSlots()
-		scheduled = nil
-		if( InCombatLockdown() ) then
-			dirty = true
-			return
-		end
-		dirty = nil
-		spellbookByName = nil
-		for frame in pairs(ShadowUF.Units.frameList) do
-			if( frame.auraIndicators ) then
-				Indicators:BuildIndicatorSlots(frame)
-			end
-		end
-	end
-	local function schedule()
-		if( scheduled ) then return end
-		scheduled = true
-		C_Timer.After(1, rebuildRankSlots)
-	end
-
-	local spellbookWatcher = CreateFrame("Frame")
-	spellbookWatcher:RegisterEvent("SPELLS_CHANGED")
-	spellbookWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-	spellbookWatcher:SetScript("OnEvent", function(_, event)
-		if( event == "SPELLS_CHANGED" ) then
-			if( InCombatLockdown() ) then
-				dirty = true
-			else
-				schedule()
-			end
-		elseif( dirty ) then
-			schedule()
-		end
-	end)
 end

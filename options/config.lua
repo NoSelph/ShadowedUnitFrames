@@ -7115,6 +7115,32 @@ local function resolveSpellInput(value)
 	return nil
 end
 
+-- On Forever a typed name stands for every known rank (Auras:GetSpellbookRanks), an ID, a link or a dragged spell stays that single rank
+-- Both kinds of entry live side by side, adding one never touches the other
+local function isSpellNameInput(value)
+	return not tonumber(value) and not value:find("|Hspell:", 1, true)
+end
+
+local function spellRankHelp(order)
+	return {
+		order = order,
+		type = "description",
+		name = L["A spell name covers every rank you know, including ranks you learn later. A spell ID, a link or a dragged spell covers that rank only."],
+		hidden = not ShadowUF.isForever,
+	}
+end
+
+local function printSpellAdded(spellID, byName)
+	local name = spellID and GetSpellName(spellID) or L["Unknown"]
+	ShadowUF:Print(byName and string.format(L["Added %s."], name) or string.format(L["Added %s (#%d)."], name, spellID or 0))
+end
+
+-- A refused input only reaches the status line at the bottom of the options window, easy to miss next to the chat lines of the accepted ones
+local function refuseListedSpell()
+	ShadowUF:Print(L["This spell is already listed."])
+	return L["This spell is already listed."]
+end
+
 -- EditBox that also accepts a spell dragged from the spellbook
 local spellEditBoxRegistered
 local function registerSpellEditBox()
@@ -7126,16 +7152,22 @@ local function registerSpellEditBox()
 		local widget = AceGUI:Create("EditBox")
 		widget.type = "ShadowUF_SpellEditBox"
 
-		local function receiveSpell()
-			local kind, _, _, spellID = GetCursorInfo()
-			if( kind == "spell" and spellID ) then
+		-- The stock handlers submit a dropped spell by name and empty the cursor, a spell has to be taken before they run
+		for _, script in ipairs({"OnReceiveDrag", "OnMouseDown"}) do
+			local stockHandler = widget.editbox:GetScript(script)
+			widget.editbox:SetScript(script, function(editbox, ...)
+				local kind, _, _, spellID = GetCursorInfo()
+				if( kind ~= "spell" or not spellID ) then
+					if( stockHandler ) then stockHandler(editbox, ...) end
+					return
+				end
+
 				ClearCursor()
 				widget:SetText(tostring(spellID))
 				widget:Fire("OnEnterPressed", tostring(spellID))
-			end
+				AceGUI:ClearFocus()
+			end)
 		end
-		widget.editbox:HookScript("OnReceiveDrag", receiveSpell)
-		widget.editbox:HookScript("OnMouseDown", receiveSpell)
 		return widget
 	end
 	AceGUI:RegisterWidgetType("ShadowUF_SpellEditBox", Constructor, 1)
@@ -7398,6 +7430,17 @@ local function loadCustomFilterOptions()
 			return ShadowUF.db.profile.customFilters[name]
 		end
 
+		-- A name entry sits in filter.ranks under the ID of any rank of its spell
+		local function findFilterEntry(spellID, byName)
+			local filter = getFilter()
+			if( not byName ) then return filter.spells[spellID] and spellID end
+
+			local spellName = GetSpellName(spellID)
+			for id in pairs(filter.ranks or {}) do
+				if( GetSpellName(id) == spellName ) then return id end
+			end
+		end
+
 		local group = {
 			order = 10,
 			type = "group",
@@ -7469,21 +7512,31 @@ local function loadCustomFilterOptions()
 							name = L["Add spell"],
 							desc = L["Accepts a spell ID, a spell link (shift-click a spell) or an exact spell name. You can also drag a spell from the spellbook onto this field. Spell names only resolve for spells your character currently knows; use the spell ID for anything else."] .. "|n" .. L["Blizzard only applies spell filters to buffs on friendly units and to debuffs on hostile units, plus any spell it flags as never secret."],
 							validate = function(info, value)
-								if( not resolveSpellInput(value) ) then return L["Unknown spell. Enter a spell ID, a spell link or an exact spell name."] end
+								local spellID = resolveSpellInput(value)
+								if( not spellID ) then return L["Unknown spell. Enter a spell ID, a spell link or an exact spell name."] end
+								if( ShadowUF.isForever and getFilter() and findFilterEntry(spellID, isSpellNameInput(value)) ) then return refuseListedSpell() end
 								return true
 							end,
 							get = function() return "" end,
 							set = function(info, value)
 								local filter = getFilter()
-								if( filter ) then
-									local spellID = resolveSpellInput(value)
+								local spellID = filter and resolveSpellInput(value)
+								if( not spellID ) then return end
+
+								local byName = ShadowUF.isForever and isSpellNameInput(value)
+								if( byName ) then
+									filter.ranks = filter.ranks or {}
+									filter.ranks[spellID] = true
+								else
 									filter.spells[spellID] = true
-									ShadowUF:Print(string.format(L["Added %s (#%d)."], GetSpellName(spellID) or L["Unknown"], spellID))
-									rebuildCustomFilters()
-									reloadUnitAuras()
 								end
+
+								printSpellAdded(spellID, byName)
+								rebuildCustomFilters()
+								reloadUnitAuras()
 							end,
 						},
+						rankHelp = spellRankHelp(1.5),
 					},
 				},
 				spells = {
@@ -7524,9 +7577,17 @@ local function loadCustomFilterOptions()
 
 		local sorted = {}
 		for spellID in pairs(getFilter().spells) do
-			sorted[#sorted + 1] = spellID
+			sorted[#sorted + 1] = {spellID = spellID}
 		end
-		table.sort(sorted)
+		if( ShadowUF.isForever ) then
+			for spellID in pairs(getFilter().ranks or {}) do
+				sorted[#sorted + 1] = {spellID = spellID, byName = true}
+			end
+		end
+		table.sort(sorted, function(a, b)
+			if( a.spellID ~= b.spellID ) then return a.spellID < b.spellID end
+			return a.byName and not b.byName or false
+		end)
 
 		if( #sorted == 0 ) then
 			group.args.spells.args.none = {
@@ -7535,7 +7596,8 @@ local function loadCustomFilterOptions()
 				name = L["This filter has no auras in it, you will have to add some using the dialog above."],
 			}
 		else
-			for i, spellID in ipairs(sorted) do
+			for i, line in ipairs(sorted) do
+				local spellID, byName = line.spellID, line.byName
 				group.args.spells.args["spell" .. i] = {
 					order = i,
 					type = "description",
@@ -7544,7 +7606,8 @@ local function loadCustomFilterOptions()
 					name = function()
 						local spellName = GetSpellName(spellID)
 						local icon = GetSpellTexture(spellID)
-						return string.format("|T%s:14:14:0:0|t %s (#%d)", icon or "Interface\\Icons\\Inv_misc_questionmark", spellName or L["Unknown"], spellID)
+						local detail = byName and L["Every rank you know"] or string.format("#%d", spellID)
+						return string.format("|T%s:14:14:0:0|t %s (%s)", icon or "Interface\\Icons\\Inv_misc_questionmark", spellName or L["Unknown"], detail)
 					end,
 				}
 				group.args.spells.args["remove" .. i] = {
@@ -7554,7 +7617,12 @@ local function loadCustomFilterOptions()
 					func = function()
 						local filter = getFilter()
 						if( filter ) then
-							filter.spells[spellID] = nil
+							if( not byName ) then
+								filter.spells[spellID] = nil
+							elseif( filter.ranks ) then
+								filter.ranks[spellID] = nil
+								if( not next(filter.ranks) ) then filter.ranks = nil end
+							end
 							rebuildCustomFilters()
 							reloadUnitAuras()
 						end
@@ -8445,16 +8513,49 @@ local function loadAuraIndicatorsOptions()
 		args = {},
 	}
 
+	-- Mirrors refreshRankAliases, an entry added by ID or whose spell is not in the spellbook only matches its own ID
+	local function coversKnownRanks(aura)
+		if( not ShadowUF.isForever ) then return false end
+		local spellID, singleRank = Indicators.GetAuraKeySpellID(aura)
+		if( singleRank ) then return false end
+		return ShadowUF.modules.auras:GetSpellbookRanks(spellID and GetSpellName(spellID) or aura) ~= nil
+	end
+
+	-- An entry made from a name sits under the plain ID of any rank of its spell, one made from an ID under its rank key
+	-- A plain entry whose spell is not in the spellbook already behaves like the rank entry of its ID
+	local function findIndicatorEntry(spellID, byName)
+		local auras = ShadowUF.db.profile.auraIndicators.auras
+		if( not byName ) then
+			local key = "rank:" .. spellID
+			if( auras[key] ) then return key end
+			key = tostring(spellID)
+			return auras[key] and not coversKnownRanks(key) and key
+		end
+
+		local spellName = GetSpellName(spellID)
+		for key in pairs(auras) do
+			local id, singleRank = Indicators.GetAuraKeySpellID(key)
+			if( id and not singleRank and GetSpellName(id) == spellName ) then return key end
+		end
+	end
+
 	local auraConfigTable = {
 		order = 0,
 		type = "group",
 		icon = function(info)
-			local aura = auraMap[info[#(info)]]
-			return tonumber(aura) and (GetSpellTexture(aura)) or nil
+			local spellID = Indicators.GetAuraKeySpellID(auraMap[info[#(info)]])
+			return spellID and (GetSpellTexture(spellID)) or nil
 		end,
 		name = function(info)
 			local aura = auraMap[info[#(info)]]
-			return tonumber(aura) and string.format("%s (#%i)", GetSpellName(aura) or "Unknown", aura) or aura
+			local spellID = Indicators.GetAuraKeySpellID(aura)
+			if( not spellID ) then return aura end
+			local name = GetSpellName(spellID) or "Unknown"
+			return coversKnownRanks(aura) and name or string.format("%s (#%i)", name, spellID)
+		end,
+		desc = function(info)
+			if( not ShadowUF.isForever ) then return end
+			return coversKnownRanks(auraMap[info[#(info)]]) and L["Every rank you know"] or L["This rank only"]
 		end,
 		hidden = function(info)
 			local group = groupMap[info[#(info) - 1]]
@@ -8591,7 +8692,7 @@ local function loadAuraIndicatorsOptions()
 					local aura = auraMap[info[#(info) - 1]]
 					if( not aura or ShadowUF.db.profile.auraIndicators.missing[aura] ) then return false end
 					if( not (C_Secrets and C_Secrets.GetSpellAuraSecrecy and Enum.SecrecyLevel) ) then return false end
-					local ok, secrecy = pcall(C_Secrets.GetSpellAuraSecrecy, tonumber(aura) or aura)
+					local ok, secrecy = pcall(C_Secrets.GetSpellAuraSecrecy, Indicators.GetAuraKeySpellID(aura) or aura)
 					return ok and secrecy ~= Enum.SecrecyLevel.NeverSecret
 				end,
 			},
@@ -9019,7 +9120,7 @@ local function loadAuraIndicatorsOptions()
 		group = group or (whitelistInfo and whitelistInfo.group) or L["Miscellaneous"]
 
 		if( not ShadowUF.db.profile.auraIndicators.auras[spellID] ) then
-			Indicators.auraConfig[spellID] = {indicator = "", group = group, iconTexture = GetSpellTexture(tonumber(spellID)), priority = 0, r = 0, g = 0, b = 0}
+			Indicators.auraConfig[spellID] = {indicator = "", group = group, iconTexture = GetSpellTexture(Indicators.GetAuraKeySpellID(spellID)), priority = 0, r = 0, g = 0, b = 0}
 			writeAuraTable(spellID)
 
 			auraID = auraID + 1
@@ -9166,7 +9267,9 @@ local function loadAuraIndicatorsOptions()
 								desc = L["Accepts a spell ID, a spell link (shift-click a spell) or an exact spell name. You can also drag a spell from the spellbook onto this field. Spell names only resolve for spells your character currently knows; use the spell ID for anything else."],
 								dialogControl = "ShadowUF_SpellEditBox",
 								validate = function(info, value)
-									if( not resolveSpellInput(value) ) then return L["Unknown spell. Enter a spell ID, a spell link or an exact spell name."] end
+									local spellID = resolveSpellInput(value)
+									if( not spellID ) then return L["Unknown spell. Enter a spell ID, a spell link or an exact spell name."] end
+									if( ShadowUF.isForever and findIndicatorEntry(spellID, isSpellNameInput(value)) ) then return refuseListedSpell() end
 									return true
 								end,
 								get = function() return addAura.customText or "" end,
@@ -9175,9 +9278,11 @@ local function loadAuraIndicatorsOptions()
 									if( not spellID ) then return end
 									addAura.customText = value
 									addAura.spell = tostring(spellID)
+									addAura.singleRank = ShadowUF.isForever and not isSpellNameInput(value) or nil
 									addAura.pick = nil
 								end,
 							},
+							rankHelp = spellRankHelp(0.55),
 							found = {
 								order = 0.6,
 								type = "description",
@@ -9187,7 +9292,13 @@ local function loadAuraIndicatorsOptions()
 									if( not spellID ) then return "" end
 									local icon = GetSpellTexture(spellID)
 									local iconStr = icon and string.format("|T%s:24:24:0:0|t ", icon) or ""
-									return string.format("%s%s (#%d)", iconStr, GetSpellName(spellID) or L["Unknown"], spellID)
+									local found = iconStr .. (GetSpellName(spellID) or L["Unknown"])
+									if( not ShadowUF.isForever ) then
+										return string.format("%s (#%d)", found, spellID)
+									elseif( addAura.singleRank ) then
+										return string.format("%s (#%d)|n%s", found, spellID, L["This rank only"])
+									end
+									return found .. "|n" .. L["Every rank you know"]
 								end,
 								hidden = function(info) return not addAura.spell end,
 							},
@@ -9232,9 +9343,10 @@ local function loadAuraIndicatorsOptions()
 									-- A typed group wins over the dropdown, same as the War Within behavior
 									local group = addAura.customGroup and string.trim(addAura.customGroup) or ""
 									if( group == "" ) then group = addAura.group end
-									addIndicatorAura(addAura.spell, group)
-									ShadowUF:Print(string.format(L["Added %s (#%d)."], spellID and GetSpellName(spellID) or L["Unknown"], spellID or 0))
+									addIndicatorAura(addAura.singleRank and "rank:" .. addAura.spell or addAura.spell, group)
+									printSpellAdded(spellID, ShadowUF.isForever and not addAura.singleRank)
 									addAura.spell = nil
+									addAura.singleRank = nil
 									addAura.pick = nil
 									addAura.customText = nil
 									addAura.group = nil
@@ -9433,23 +9545,24 @@ local function loadAuraIndicatorsOptions()
 		order = 1,
 		type = "toggle",
 		icon = function(info)
-			local aura = auraMap[info[#(info)]]
-			return tonumber(aura) and (GetSpellTexture(aura)) or nil
+			local spellID = Indicators.GetAuraKeySpellID(auraMap[info[#(info)]])
+			return spellID and (GetSpellTexture(spellID)) or nil
 		end,
 		name = function(info)
-			local aura = tonumber(auraMap[info[#(info)]])
+			local aura, singleRank = Indicators.GetAuraKeySpellID(auraMap[info[#(info)]])
 			if( not aura ) then	return auraMap[info[#(info)]] end
 
 			local name = GetSpellName(aura)
 			local icon = GetSpellTexture(aura)
 			if( not name ) then return name end
 
-			return "|T" .. icon .. ":18:18:0:0|t " .. name
+			return "|T" .. icon .. ":18:18:0:0|t " .. (singleRank and string.format("%s (#%d)", name, aura) or name)
 		end,
 		desc = function(info)
 			local aura = auraMap[info[#(info)]]
-			if( tonumber(aura) ) then
-				return string.format(L["Spell ID %s"], aura)
+			local spellID = Indicators.GetAuraKeySpellID(aura)
+			if( spellID ) then
+				return string.format(L["Spell ID %s"], spellID)
 			else
 				return aura
 			end
