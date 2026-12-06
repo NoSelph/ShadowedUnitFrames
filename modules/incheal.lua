@@ -66,11 +66,7 @@ function IncHeal:PopulateCalculator(frame)
 	frame.healCalcTime = now
 	frame.healCalcValid = false
 
-	local ok = pcall(UnitGetDetailedHealPrediction, frame.unitSUF, "player", calc)
-	if( not ok ) then
-		calc:ResetPredictedValues()
-		return false
-	end
+	UnitGetDetailedHealPrediction(frame.unitSUF, "player", calc)
 
 	frame.healCalcValid = true
 	return true

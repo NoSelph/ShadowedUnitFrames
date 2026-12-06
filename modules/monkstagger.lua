@@ -28,15 +28,13 @@ function Stagger:OnLayoutApplied(frame)
 end
 
 function Stagger:UpdateMinMax(frame)
-	local ok, maxHealth = pcall(UnitHealthMax, frame.unitSUF)
-	if not ok then return end
+	local maxHealth = UnitHealthMax(frame.unitSUF)
 	frame.staggerBar.maxHealth = maxHealth
 	frame.staggerBar:SetMinMaxValues(0, maxHealth)
 
 	self:Update(frame)
 end
 
--- Arithmetic on stagger may fail when UnitStagger returns a secret (e.g. War Mode)
 function Stagger.ComputeColorState(stagger, maxHealth)
 	maxHealth = maxHealth or 1
 	local percent = maxHealth > 0 and stagger / maxHealth or 0
@@ -50,13 +48,17 @@ function Stagger.ComputeColorState(stagger, maxHealth)
 end
 
 function Stagger:Update(frame)
-	local okS, stagger = pcall(UnitStagger, frame.unitSUF)
-	if not okS or not stagger then return end
+	local stagger = UnitStagger(frame.unitSUF)
+	if not stagger then return end
 
 	frame.staggerBar:SetValue(stagger)
 
-	local ok, state = pcall(Stagger.ComputeColorState, stagger, frame.staggerBar.maxHealth)
-	if ok and state and frame.staggerBar.colorState ~= state then
+	-- Either value can come back secret (War Mode for one), the color then keeps its last state
+	local maxHealth = frame.staggerBar.maxHealth
+	if( issecretvalue(stagger) or issecretvalue(maxHealth) ) then return end
+
+	local state = Stagger.ComputeColorState(stagger, maxHealth)
+	if state and frame.staggerBar.colorState ~= state then
 		frame.staggerBar.colorState = state
 		local c = ShadowUF.db.profile.powerColors[state]
 		frame:SetBarColor("staggerBar", c.r, c.g, c.b)

@@ -11,11 +11,6 @@ local unitFrames, headerFrames, frameList, unitEvents, childUnits, headerUnits, 
 local remappedUnits = Units.remappedUnits
 local _G = getfenv(0)
 
-local function SafeUnitGUID(unit)
-	local ok, guid = pcall(UnitGUID, unit)
-	return ok and guid or nil
-end
-
 -- GUID comparison that stays legal when either side is secret, both secret is indeterminate and counts as unchanged
 local function GUIDChanged(oldGUID, newGUID)
 	local checkSecret = _G.issecretvalue
@@ -475,7 +470,7 @@ local function checkVehicleData(self, elapsed)
 			self.dataAttempts = nil
 			self:SetScript("OnUpdate", nil)
 
-			self.unitGUID = SafeUnitGUID(self.unitSUF)
+			self.unitGUID = UnitGUID(self.unitSUF)
 			self:FullUpdate()
 		end
 	end
@@ -493,7 +488,7 @@ function Units:CheckVehicleStatus(frame, event, unit)
 	-- Not in a vehicle yet, and they entered one that has a UI or they were in a vehicle but the GUID changed (vehicle -> vehicle)
 	local vehicleGUIDChanged = false
 	if( frame.inVehicle and UnitExists(frame.vehicleUnit) ) then
-		local newGUID = SafeUnitGUID(frame.vehicleUnit)
+		local newGUID = UnitGUID(frame.vehicleUnit)
 		local checkSecret = _G.issecretvalue
 		local isSecret = checkSecret and checkSecret(newGUID)
 		local wasSecret = checkSecret and checkSecret(frame.unitGUID)
@@ -514,7 +509,7 @@ function Units:CheckVehicleStatus(frame, event, unit)
 			frame.dataAttempts = 0
 			frame:SetScript("OnUpdate", checkVehicleData)
 		else
-			frame.unitGUID = SafeUnitGUID(frame.unitSUF)
+			frame.unitGUID = UnitGUID(frame.unitSUF)
 			frame:FullUpdate()
 		end
 
@@ -522,7 +517,7 @@ function Units:CheckVehicleStatus(frame, event, unit)
 	elseif( frame.inVehicle and ( not UnitHasVehicleUI(frame.unitOwner) or not UnitHasVehiclePlayerFrameUI(frame.unitOwner) or ShadowUF.db.profile.units[frame.unitType].disableVehicle ) ) then
 		frame.inVehicle = false
 		frame.unitSUF = frame.unitOwner
-		frame.unitGUID = UnitExists(frame.unitSUF) and SafeUnitGUID(frame.unitSUF) or nil
+		frame.unitGUID = UnitExists(frame.unitSUF) and UnitGUID(frame.unitSUF) or nil
 		frame:FullUpdate()
 	end
 end
@@ -536,13 +531,7 @@ function Units:CheckUnitStatus(frame)
 		return
 	end
 
-	local ok, guid = pcall(UnitGUID, frame.unitSUF)
-	if not ok then
-		-- compound token (e.g. party1target) — can't get GUID in PvP, just update
-		frame:FullUpdate()
-		return
-	end
-
+	local guid = UnitGUID(frame.unitSUF)
 	if( GUIDChanged(frame.unitGUID, guid) ) then
 		frame.unitGUID = guid
 
@@ -556,7 +545,7 @@ end
 -- The argument from UNIT_PET is the pets owner, so the player summoning a new pet gets "player", party1 summoning a new pet gets "party1" and so on
 function Units:CheckPetUnitUpdated(frame, event, unit)
 	if( unit == frame.unitRealOwner and UnitExists(frame.unitSUF) ) then
-		frame.unitGUID = SafeUnitGUID(frame.unitSUF)
+		frame.unitGUID = UnitGUID(frame.unitSUF)
 		frame:FullUpdate()
 	end
 end
@@ -568,10 +557,10 @@ function Units:CheckGroupedUnitStatus(frame)
 	if( frame.inVehicle and not UnitExists(frame.unitSUF) and UnitExists(frame.unitOwner) ) then
 		frame.inVehicle = false
 		frame.unitSUF = frame.unitOwner
-		frame.unitGUID = SafeUnitGUID(frame.unitSUF)
+		frame.unitGUID = UnitGUID(frame.unitSUF)
 		frame:FullUpdate()
 	elseif( UnitExists(frame.unitSUF) ) then
-		local guid = SafeUnitGUID(frame.unitSUF)
+		local guid = UnitGUID(frame.unitSUF)
 		-- The roster can shift mid-tick, so an occupant change always repaints and the tick gate only absorbs bursts that kept the same unit
 		if( GUIDChanged(frame.unitGUID, guid) ) then
 			frame.unitGUID = guid
@@ -917,8 +906,8 @@ end
 -- Child frames resolve their unit through useparent-unit and unitsuffix, purely Lua-side, so they carry no raw unit attribute for the stock ping mixin to fall back on
 -- We resolve the ping GUID ourselves and drop ones we can't access, pinging a restricted unit just fails quietly
 local function PingTargetInfo(self)
-	local ok, guid = pcall(UnitGUID, self.unitSUF)
-	if( not ok or (issecretvalue and issecretvalue(guid)) or not guid ) then return {} end
+	local guid = self.unitSUF and UnitGUID(self.unitSUF)
+	if( (issecretvalue and issecretvalue(guid)) or not guid ) then return {} end
 	return {guid = guid}
 end
 

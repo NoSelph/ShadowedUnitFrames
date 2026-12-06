@@ -515,18 +515,15 @@ end
 
 local function queryConfiguredAura(frame, key)
 	local spellID, singleRank = auraKeySpellID(key)
-	local okData, auraData
+	local auraData
 	if( spellID and (singleRank or not ShadowUF.isForever) ) then
-		okData, auraData = pcall(C_UnitAuras.GetUnitAuraBySpellID, frame.unitSUF, spellID)
+		auraData = C_UnitAuras.GetUnitAuraBySpellID(frame.unitSUF, spellID)
 	else
 		local name = spellID and C_Spell.GetSpellName(spellID) or key
-		okData, auraData = pcall(C_UnitAuras.GetAuraDataBySpellName, frame.unitSUF, name, "HELPFUL")
-		if( not okData or not auraData ) then
-			okData, auraData = pcall(C_UnitAuras.GetAuraDataBySpellName, frame.unitSUF, name, "HARMFUL")
-		end
+		auraData = C_UnitAuras.GetAuraDataBySpellName(frame.unitSUF, name, "HELPFUL") or C_UnitAuras.GetAuraDataBySpellName(frame.unitSUF, name, "HARMFUL")
 	end
 
-	if( okData and auraData ) then
+	if( auraData ) then
 		-- Whitelisted spells return real data, pcall covers stray secrets
 		pcall(processConfiguredAura, frame, auraData)
 	end
@@ -586,9 +583,9 @@ local function updateSlotVisibility(frame)
 	if( not container ) then return end
 
 	if( aurasAreSecret() and frame:IsVisible() ) then
-		pcall(container.Show, container)
+		container:Show()
 	else
-		pcall(container.Hide, container)
+		container:Hide()
 	end
 end
 
@@ -611,7 +608,7 @@ local function ensureSlotCombatWatcher()
 			local container = frame.auraIndicators and frame.auraIndicators.slotContainer
 			if( container ) then
 				if( show and frame:IsVisible() ) then
-					pcall(container.Show, container)
+					container:Show()
 				elseif( not show ) then
 					updateSlotVisibility(frame)
 				end
@@ -640,10 +637,6 @@ function Indicators:DisableIndicatorSlots(frame)
 	retireIndicatorSlots(frame)
 end
 
-
--- Swapped in place of a slot's candidate filters to mute it, an empty include set can never match an aura and dispel type candidates ignore the identity gate.
--- A HARMFUL|HELPFUL filter string matches everything rather than nothing, so muting must go through candidate filters.
-local MUTE_CANDIDATES = { includeDispelTypes = {} }
 
 -- Slot button styling; anchoring happens here too since the button is forbidden after creation whenever auras are secret (M+ reload included)
 local function makeIndicatorSlotStyler(display, isHarmful)
@@ -791,8 +784,7 @@ function Indicators:BuildIndicatorSlots(frame)
 	frame.auraIndicators.slotSignature = signature
 	if( not tracked and not categorySlots ) then return end
 
-	local ok, container = pcall(CreateFrame, "AuraContainer", nil, frame.auraIndicators, "CustomAuraContainerTemplate")
-	if( not ok or not container ) then return end
+	local container = CreateFrame("AuraContainer", nil, frame.auraIndicators, "CustomAuraContainerTemplate")
 	if( ShadowUF.modules.auras.ApplyContainerDefaults ) then ShadowUF.modules.auras:ApplyContainerDefaults(container) end
 	container:SetPoint("TOPLEFT", frame.auraIndicators)
 	container:SetSize(1, 1)
@@ -986,7 +978,7 @@ function Indicators:UpdateAuras(frame)
 			reachable = ShadowUF.IsUnitReachable(frame.unitSUF)
 			if( frame.auraIndicators.slotsReachable ~= reachable ) then
 				frame.auraIndicators.slotsReachable = reachable
-				pcall(slotContainer.SetEnabled, slotContainer, reachable)
+				slotContainer:SetEnabled(reachable)
 			end
 		end
 
@@ -1000,14 +992,7 @@ function Indicators:UpdateAuras(frame)
 						or (record.activeWhen == "assist" and state == "assist")
 						or (record.activeWhen == "noassist" and state == "attack")
 					-- Disabling a slot keeps its candidate filters, only the matched auras and the button assignment go
-					if( slotContainer.SetAuraSlotEnabled ) then
-						pcall(slotContainer.SetAuraSlotEnabled, slotContainer, key, active and true or false)
-					-- Category slots have no candidates, nil is a real value here (clears, the filter string alone matches) and must not fall through to the mute
-					elseif( active ) then
-						pcall(slotContainer.SetAuraSlotCandidateFilters, slotContainer, key, record.candidates)
-					else
-						pcall(slotContainer.SetAuraSlotCandidateFilters, slotContainer, key, MUTE_CANDIDATES)
-					end
+					pcall(slotContainer.SetAuraSlotEnabled, slotContainer, key, active and true or false)
 				end
 			end
 		end
@@ -1016,8 +1001,7 @@ function Indicators:UpdateAuras(frame)
 		-- Kick a refresh when the resolved identity changes, or on every event-driven update while it's secret (same pattern as Auras:UpdateContainers)
 		local identity
 		if( frame.unitSUF and not ShadowUF.IsUnitIdentitySecret(frame.unitSUF) ) then
-			local ok, guid = pcall(UnitGUID, frame.unitSUF)
-			if( ok ) then identity = guid end
+			identity = UnitGUID(frame.unitSUF)
 		end
 		local kick
 		if( identity ~= nil ) then
@@ -1027,7 +1011,7 @@ function Indicators:UpdateAuras(frame)
 		end
 		frame.auraIndicators.slotIdentity = identity
 		if( kick ) then
-			pcall(slotContainer.UpdateAllAuras, slotContainer)
+			slotContainer:UpdateAllAuras()
 		end
 
 		if( not InCombatLockdown() ) then

@@ -152,8 +152,8 @@ local function checkRange(self)
 
     -- Fallback: UnitInRange for group members, a secret boolean passes through and the frame or the fader resolves it natively
     if not ShadowUF.IsUnitIdentitySecret(frame.unitSUF) and (UnitInRaid(frame.unitSUF) or UnitInParty(frame.unitSUF)) then
-        local ok, inRange = pcall(UnitInRange, frame.unitSUF)
-        if ok and type(inRange) == "boolean" then
+        local inRange = UnitInRange(frame.unitSUF)
+        if type(inRange) == "boolean" then
             frame:SetRangeState(inRange, inAlpha, oorAlpha)
         else
             frame:SetRangeState(true, inAlpha, oorAlpha)
@@ -163,8 +163,8 @@ local function checkRange(self)
 
     -- Interact distance (28 yards) covers units outside the group, Blizzard only allows it on enemies while in combat
     if reaction == "attack" or not InCombatLockdown() then
-        local ok, inRange = pcall(CheckInteractDistance, frame.unitSUF, 4)
-        if ok and inRange ~= nil and not (issecretvalue and issecretvalue(inRange)) then
+        local inRange = CheckInteractDistance(frame.unitSUF, 4)
+        if inRange ~= nil and not (issecretvalue and issecretvalue(inRange)) then
             frame:SetRangeState(inRange, inAlpha, oorAlpha)
             return
         end
@@ -248,9 +248,9 @@ ShadowUF.Performance:RegisterCallback("rangeCheck", function(newRate)
 end)
 
 function Range:ForceUpdate(frame)
-	-- UnitIsUnit can return secret values for fake units, boolean test must be inside pcall
-	local ok, isPlayer = pcall(function() return UnitIsUnit(frame.unitSUF, "player") and true or false end)
-	if( ok and isPlayer ) then
+	-- UnitIsUnit answers with a secret boolean on compound tokens
+	local isPlayer = UnitIsUnit(frame.unitSUF, "player")
+	if( not issecretvalue(isPlayer) and isPlayer ) then
 		local cfg = ShadowUF.db.profile.units[frame.unitType].range
 		frame:SetRangeState(true, cfg.inAlpha, cfg.oorAlpha)
 		cancelTimer(frame)

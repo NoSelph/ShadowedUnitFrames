@@ -32,8 +32,7 @@ end
 
 local altColor = {}
 function Power:UpdateColor(frame)
-	local ok, powerID, currentType, altR, altG, altB = pcall(UnitPowerType, frame.unitSUF)
-	if not ok then return end
+	local powerID, currentType, altR, altG, altB = UnitPowerType(frame.unitSUF)
 	frame.powerBar.currentType = currentType
 
 	-- Overridden power types like Warlock pets, or Ulduar vehicles use "POWER_TYPE_#####" but triggers power events with "ENERGY", so this fixes that
@@ -97,21 +96,13 @@ function Power:Update(frame, event, unit, powerType)
 	if( event and powerType and powerType ~= frame.powerBar.currentType ) then return end
 	if( frame.powerBar.minusMob ) then return end
 
-	-- Attempt to get power values; pcall guards against compound token errors in PvP
-	local okP, currentPower = pcall(UnitPower, frame.unitSUF)
-	local okM, maxPower = pcall(UnitPowerMax, frame.unitSUF)
-	if not okP or not okM then return end
+	local currentPower = UnitPower(frame.unitSUF)
+	local maxPower = UnitPowerMax(frame.unitSUF)
 	frame.powerBar.currentPower = currentPower
 	local interpolation = ShadowUF.Units:GetBarInterpolation(frame, event)
 	
-	-- Safe update for MinMax
-	local success = pcall(frame.powerBar.SetMinMaxValues, frame.powerBar, 0, maxPower, interpolation)
-	if( not success ) then
-		-- Fallback for secret values if set fails: try 0-1, or hide execution
-		frame.powerBar:SetMinMaxValues(0, 1)
-	end
+	frame.powerBar:SetMinMaxValues(0, maxPower, interpolation)
 
-	-- Safe update for Value
 	local val = UnitIsDeadOrGhost(frame.unitSUF) and 0 or not UnitIsConnected(frame.unitSUF) and 0 or frame.powerBar.currentPower
-	pcall(frame.powerBar.SetValue, frame.powerBar, val, interpolation)
+	frame.powerBar:SetValue(val, interpolation)
 end

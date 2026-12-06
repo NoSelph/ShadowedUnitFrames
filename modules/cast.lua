@@ -30,14 +30,11 @@ ShadowUF:RegisterModule(Cast, "castBar", L["Cast bar"], true)
 -- 12.0: Use durationObject to avoid secret value errors
 local function monitorFakeCast(self)
 	local unit = self.parent.unitSUF
-	local ok, spell, displayName, icon, startTime, endTime, isTradeSkill, castID, notInterruptible, spellID = pcall(UnitCastingInfo, unit)
-	if not ok then spell = nil end
+	local spell, displayName, icon, startTime, endTime, isTradeSkill, castID, notInterruptible, spellID = UnitCastingInfo(unit)
 	local isChannelled
 
 	if( not spell ) then
-		local ok2
-		ok2, spell, displayName, icon, startTime, endTime, isTradeSkill, notInterruptible, spellID = pcall(UnitChannelInfo, unit)
-		if not ok2 then spell = nil end
+		spell, displayName, icon, startTime, endTime, isTradeSkill, notInterruptible, spellID = UnitChannelInfo(unit)
 		if spell then
 			isChannelled = true
 		end
@@ -60,10 +57,10 @@ local function monitorFakeCast(self)
 	-- Get duration object
 	local durationObj
 	if (isChannelled) then
-		if (UnitEmpoweredChannelDuration) then local dok; dok, durationObj = pcall(UnitEmpoweredChannelDuration, unit); if not dok then durationObj = nil end end
-		if (not durationObj and UnitChannelDuration) then local dok; dok, durationObj = pcall(UnitChannelDuration, unit); if not dok then durationObj = nil end end
+		if (UnitEmpoweredChannelDuration) then durationObj = UnitEmpoweredChannelDuration(unit) end
+		if (not durationObj and UnitChannelDuration) then durationObj = UnitChannelDuration(unit) end
 	else
-		if (UnitCastingDuration) then local dok; dok, durationObj = pcall(UnitCastingDuration, unit); if not dok then durationObj = nil end end
+		if (UnitCastingDuration) then durationObj = UnitCastingDuration(unit) end
 	end
 	
 	-- New cast or cast changed
@@ -218,9 +215,9 @@ function Cast:OnLayoutApplied(frame, config)
 	-- So we don't have to check the entire thing in an OnUpdate
 	frame.castBar.bar.time.enabled = config.castBar.time.enabled
 
-	local okC, casting = pcall(UnitCastingInfo, frame.unitSUF)
-	local okCh, channeling = pcall(UnitChannelInfo, frame.unitSUF)
-	if( config.castBar.autoHide and not (okC and casting) and not (okCh and channeling) ) then
+	local casting = UnitCastingInfo(frame.unitSUF)
+	local channeling = UnitChannelInfo(frame.unitSUF)
+	if( config.castBar.autoHide and not casting and not channeling ) then
 		ShadowUF.Layout:SetBarVisibility(frame, "castBar", false)
 	end
 end

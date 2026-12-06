@@ -205,7 +205,7 @@ function Highlight:UpdateDispelSlots(frame)
 	if( frame.unitSUF and not frame.configMode ) then
 		local ok = pcall(container.SetUnit, container, frame.unitSUF)
 		container:SetEnabled(ok and true or false)
-		if( ok ) then pcall(container.UpdateAllAuras, container) end
+		if( ok ) then container:UpdateAllAuras() end
 	else
 		container:SetEnabled(false)
 	end

@@ -115,7 +115,7 @@ end
 -- The CVar doesn't survive a relog, reapply it from the profile
 function ShadowUF:ApplyAuraSpellIDsCVar()
 	if( C_CVar and C_CVar.SetCVar ) then
-		pcall(C_CVar.SetCVar, "tooltipShowAuraSpellIDs", self.db.profile.tooltipAuraSpellIDs and "1" or "0")
+		C_CVar.SetCVar("tooltipShowAuraSpellIDs", self.db.profile.tooltipAuraSpellIDs and "1" or "0")
 	end
 end
 
@@ -123,13 +123,11 @@ function ShadowUF.UnitAuraBySpell(unit, spell, filter)
 	local auraData
 	if type(spell) == "string" then
 		-- Only returns real data for whitelisted spells (RequiresNonSecretAura)
-		local ok, data = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, spell, filter)
-		if( ok ) then auraData = data end
+		auraData = C_UnitAuras.GetAuraDataBySpellName(unit, spell, filter)
 	elseif type(spell) == "number" then
 		-- Index-based iteration errors in combat, spellID lookup doesn't
 		-- No filter support on this API, no numeric caller uses one anyway
-		local ok, data = pcall(C_UnitAuras.GetUnitAuraBySpellID, unit, spell)
-		if( ok ) then auraData = data end
+		auraData = C_UnitAuras.GetUnitAuraBySpellID(unit, spell)
 	end
 	-- Manual safe unpack for 12.0
 	if( not auraData ) then return nil end
@@ -174,38 +172,35 @@ end
 -- Identity-guarded Unit APIs (UnitClass, UnitInRaid, roles...) return secrets for these units, so test once upfront instead of guarding every return
 function ShadowUF.IsUnitIdentitySecret(unit)
 	if( not (C_Secrets and C_Secrets.ShouldUnitIdentityBeSecret) ) then return false end
-	local ok, secret = pcall(C_Secrets.ShouldUnitIdentityBeSecret, unit)
-	return ok and secret or false
+	return C_Secrets.ShouldUnitIdentityBeSecret(unit)
 end
 
 -- Reaction tri-state for the dispel displays, "assist" = can be helped, "attack" = can be harmed, "none" = neither (cross-faction with warmode off, friendly neutrals)
 -- UnitCanAssist/UnitCanAttack are authoritative but can return secret booleans on restricted maps, the reaction pair never does and covers duels (friend AND enemy) as hostile
 -- The two trailing flags keep immune and uninteractable units (far away, loading, in a vehicle) assistable, otherwise a distant group member reads as neither side
 function ShadowUF.GetUnitReactionState(unit)
-	local ok, value = pcall(UnitCanAssist, "player", unit, true, true)
-	if( ok and not issecretvalue(value) ) then
+	local value = UnitCanAssist("player", unit, true, true)
+	if( not issecretvalue(value) ) then
 		if( value ) then return "assist" end
-		local okAttack, attack = pcall(UnitCanAttack, "player", unit)
-		if( okAttack and not issecretvalue(attack) ) then
+		local attack = UnitCanAttack("player", unit)
+		if( not issecretvalue(attack) ) then
 			return attack and "attack" or "none"
 		end
 	end
 
-	local okFriend, friend = pcall(UnitIsFriend, unit, "player")
-	local okEnemy, enemy = pcall(UnitIsEnemy, unit, "player")
-	local isEnemy = okEnemy and enemy and true or false
-	if( okFriend and friend and not isEnemy ) then return "assist" end
+	local isEnemy = UnitIsEnemy(unit, "player")
+	if( UnitIsFriend(unit, "player") and not isEnemy ) then return "assist" end
 	return isEnemy and "attack" or "none"
 end
 
 -- Units out of the area of interest (other instance, phase, or simply too far) forward aura data the container filters cannot evaluate, so every section ends up matching everything
 -- Unknown states count as reachable, an unusable token is already caught by the SetUnit pcalls
 function ShadowUF.IsUnitReachable(unit)
-	local ok, connected = pcall(UnitIsConnected, unit)
-	if( ok and not issecretvalue(connected) and not connected ) then return false end
+	local connected = UnitIsConnected(unit)
+	if( not issecretvalue(connected) and not connected ) then return false end
 
-	local okVisible, visible = pcall(UnitIsVisible, unit)
-	if( okVisible and not issecretvalue(visible) and not visible ) then return false end
+	local visible = UnitIsVisible(unit)
+	if( not issecretvalue(visible) and not visible ) then return false end
 
 	return true
 end
@@ -245,8 +240,8 @@ function ShadowUF:CheckUpgrade()
 		local auras = self.db.profile.auraIndicators.auras
 		if( missing ) then
 			for aura in pairs(missing) do
-				local ok, secrecy = pcall(C_Secrets.GetSpellAuraSecrecy, self.modules.auraIndicators.GetAuraKeySpellID(aura) or aura)
-				if( ok and secrecy ~= Enum.SecrecyLevel.NeverSecret ) then
+				local secrecy = C_Secrets.GetSpellAuraSecrecy(self.modules.auraIndicators.GetAuraKeySpellID(aura) or aura)
+				if( secrecy ~= Enum.SecrecyLevel.NeverSecret ) then
 					missing[aura] = nil
 					if( auras and auras[aura] ) then
 						auras[aura] = auras[aura]:gsub("missing%s*=%s*true;?", "")
@@ -1629,39 +1624,13 @@ function ShadowUF:Print(msg)
 	DEFAULT_CHAT_FRAME:AddMessage("|cff33ff99Shadow UF|r: " .. msg)
 end
 
-function ShadowUF:SafeMath(func, ...)
-	local success, result = pcall(func, ...)
-	if( success ) then
-		return result
-	end
-	return nil
-end
-
+-- Tag code saved in profiles calls these two names
 function ShadowUF:SafeFormatLargeNumber(number)
-	if( type(number) ~= "number" ) then
-		return number
-	end
-	
-	local success, result = pcall(ShadowUF.FormatLargeNumber, self, number)
-	if( success ) then
-		return result
-	end
-	
-	-- Fallback for secret values: return raw number as string (trusted)
-	return tostring(number)
+	return self:FormatLargeNumber(number)
 end
 
 function ShadowUF:SafeSmartFormatNumber(number)
-	if( type(number) ~= "number" ) then
-		return number
-	end
-
-	local success, result = pcall(ShadowUF.SmartFormatNumber, self, number)
-	if( success ) then
-		return result
-	end
-
-	return string.format("%s", number)
+	return self:SmartFormatNumber(number)
 end
 
 CONFIGMODE_CALLBACKS = CONFIGMODE_CALLBACKS or {}

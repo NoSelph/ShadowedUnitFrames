@@ -113,7 +113,7 @@ end
 -- The template opts containers into Edit Mode preview auras, our placeholders come from config mode instead
 function Auras:ApplyContainerDefaults(container)
 	if( container.SetEditModePreviewEnabled ) then
-		pcall(container.SetEditModePreviewEnabled, container, false)
+		container:SetEditModePreviewEnabled(false)
 	end
 end
 
@@ -160,7 +160,7 @@ end
 local hasContainers = false
 do
 	if( C_AddOns and C_AddOns.LoadAddOn ) then
-		pcall(C_AddOns.LoadAddOn, "Blizzard_AuraContainer")
+		C_AddOns.LoadAddOn("Blizzard_AuraContainer")
 	end
 	local ok, result = pcall(function()
 		local probe = CreateFrame("AuraContainer", nil, UIParent, "CustomAuraContainerTemplate")
@@ -959,7 +959,7 @@ local function makeButtonInitializer(group, config, section, sectionIndex)
 		button:SetMouseMotionEnabled(ShadowUF.db.profile.locked and true or false)
 		-- "exceptAuras" keeps aura tooltips visible in combat
 		local tooltipMode = ShadowUF.db.profile.tooltipCombat
-		pcall(button.SetHideTooltipInCombat, button, (tooltipMode == true or tooltipMode == "all") and true or false)
+		button:SetHideTooltipInCombat((tooltipMode == true or tooltipMode == "all") and true or false)
 	end
 end
 
@@ -1093,8 +1093,8 @@ function Auras:UpdateWeaponEnchants(frame)
 			local showEnchantIcon = C_CVar.GetCVarBool("displayTemporaryEnchantIcon")
 			local shown = 0
 			for _, slot in ipairs(WEAPON_ENCHANT_SLOTS) do
-				local ok, enchants = pcall(C_Item.GetWeaponEnchantInfo, slot.weaponSlot)
-				if( ok and type(enchants) == "table" ) then
+				local enchants = C_Item.GetWeaponEnchantInfo(slot.weaponSlot)
+				if( type(enchants) == "table" ) then
 					for _, enchant in ipairs(enchants) do
 						if( enchant.hasEnchant ) then
 							shown = shown + 1
@@ -1203,8 +1203,7 @@ local function configureGroupContainer(frame, group, config, extraSections)
 			return
 		end
 
-		local ok, container = pcall(CreateFrame, "AuraContainer", nil, group, "CustomAuraContainerTemplate")
-		if( not ok or not container ) then return end
+		local container = CreateFrame("AuraContainer", nil, group, "CustomAuraContainerTemplate")
 
 		group.container = container
 		Auras:ApplyContainerDefaults(container)
@@ -1310,13 +1309,13 @@ local function configureGroupContainer(frame, group, config, extraSections)
 		end
 
 		pcall(record.button.SetMouseMotionEnabled, record.button, motionEnabled)
-		pcall(record.button.SetHideTooltipInCombat, record.button, hideAuraTooltips)
+		record.button:SetHideTooltipInCombat(hideAuraTooltips)
 		Auras:UpdateCooldownText(record, config)
 		Auras:UpdateStackText(record, config, size or config.size)
 	end
 
 	-- Containers don't receive OnSizeChanged (aspect), re-run the flow layout to reposition resized buttons
-	pcall(container.UpdateAllAuras, container)
+	container:UpdateAllAuras()
 end
 
 -- Called from OnLayoutApplied once anchor pairs are known
@@ -1523,8 +1522,7 @@ function Auras:UpdateContainers(frame)
 	-- Kicking every call makes polled compound units (targettarget...) flash twice a second, so only kick when the resolved identity changed (or on event updates when it's secret)
 	local identity
 	if( frame.unitSUF and not ShadowUF.IsUnitIdentitySecret(frame.unitSUF) ) then
-		local ok, guid = pcall(UnitGUID, frame.unitSUF)
-		if( ok ) then identity = guid end
+		identity = UnitGUID(frame.unitSUF)
 	end
 
 	local reachable = frame.unitSUF and ShadowUF.IsUnitReachable(frame.unitSUF) or false
@@ -1552,7 +1550,7 @@ function Auras:UpdateContainers(frame)
 						end
 						group.containerIdentity = identity
 						if( kick ) then
-							pcall(container.UpdateAllAuras, container)
+							container:UpdateAllAuras()
 						end
 					else
 						-- SetEnabled drops the event registrations and clears the displayed buttons on its own

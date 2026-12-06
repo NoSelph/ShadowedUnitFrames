@@ -240,7 +240,7 @@ function Indicators:UpdateDispel(frame)
 
 	local ok = pcall(container.SetUnit, container, frame.unitSUF)
 	container:SetEnabled(ok and true or false)
-	if( ok ) then pcall(container.UpdateAllAuras, container) end
+	if( ok ) then container:UpdateAllAuras() end
 end
 
 -- roleIconTexture is an empty string while the icon is hidden, which the setter may reject, so alpha alone carries the (possibly secret) visibility

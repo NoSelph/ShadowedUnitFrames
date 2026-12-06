@@ -92,14 +92,10 @@ local function startFading(frame, fadeType, speedy)
 	return true
 end
 
-local function powerValues(unit)
-	return UnitPowerType(unit), UnitPower(unit), UnitPowerMax(unit)
-end
-
 -- Power only counts while it reads plain, a secret reading never triggers the fade
 local function powerNotFull(unit)
-	local ok, powerType, power, maxPower = pcall(powerValues, unit)
-	if( not ok or not powerDepletes[powerType] or issecretvalue(power) or issecretvalue(maxPower) ) then return false end
+	local powerType, power, maxPower = UnitPowerType(unit), UnitPower(unit), UnitPowerMax(unit)
+	if( not powerDepletes[powerType] or issecretvalue(power) or issecretvalue(maxPower) ) then return false end
 	return power ~= maxPower
 end
 

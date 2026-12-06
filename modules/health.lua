@@ -177,7 +177,7 @@ function Health:UpdateDispelSlot(frame)
 	if( frame.unitSUF and not frame.configMode ) then
 		local ok = pcall(container.SetUnit, container, frame.unitSUF)
 		container:SetEnabled(ok and true or false)
-		if( ok ) then pcall(container.UpdateAllAuras, container) end
+		if( ok ) then container:UpdateAllAuras() end
 	else
 		container:SetEnabled(false)
 	end
@@ -232,8 +232,8 @@ local function applySecretClassColor(frame, unit)
 	local class = select(2, UnitClass(unit))
 	if( not issecretvalue(class) ) then return false end
 
-	local ok, classColor = pcall(C_ClassColor.GetClassColor, class)
-	if( not ok or not classColor ) then return false end
+	local classColor = C_ClassColor.GetClassColor(class)
+	if( not classColor ) then return false end
 
 	frame:SetBarColor("healthBar", classColor:GetRGB())
 	return true
@@ -324,21 +324,17 @@ function Health:Update(frame, event)
 	local isOffline = not UnitIsConnected(unit)
 	frame.isDead = UnitIsDeadOrGhost(unit)
 
-	local okH, currentHealth = pcall(UnitHealth, unit)
-	local okM, maxHealth = pcall(UnitHealthMax, unit)
-	if( not okH or not okM ) then return end
+	local currentHealth = UnitHealth(unit)
+	local maxHealth = UnitHealthMax(unit)
 
 	local interpolation = ShadowUF.Units:GetBarInterpolation(frame, event)
 	frame.healthBar.currentHealth = currentHealth
 	frame.healthBar:SetMinMaxValues(0, maxHealth, interpolation)
 
-	-- Safe SetValue
 	local isDead = UnitIsDeadOrGhost(unit)
 	local isConnected = UnitIsConnected(unit)
 	local val = isDead and 0 or not isConnected and 0 or frame.healthBar.currentHealth
-	
-	-- Try to set the value directly (even if secret).
-	pcall(frame.healthBar.SetValue, frame.healthBar, val, interpolation)
+	frame.healthBar:SetValue(val, interpolation)
 
 	-- Unit is offline, fill bar up + grey it
 	if( isOffline ) then

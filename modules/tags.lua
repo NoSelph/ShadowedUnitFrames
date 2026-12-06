@@ -94,8 +94,7 @@ end
 -- Update the cached power type
 function Tags:UpdatePowerType(frame)
 	if( not frame.unitSUF or not UnitExists(frame.unitSUF) ) then return end
-	local ok, powerID, powerType = pcall(UnitPowerType, frame.unitSUF)
-	if not ok then return end
+	local powerID, powerType = UnitPowerType(frame.unitSUF)
 	if( not powerMap[powerType] ) then powerType = powerMap[powerID] or "ENERGY" end
 
 	for _, fontString in pairs(frame.fontStrings) do
@@ -422,25 +421,7 @@ local largeNumberOptions = {config = CreateAbbreviateConfig({
 function ShadowUF:FormatLargeNumber(number)
 	if( type(number) ~= "number" ) then return number end
 
-	-- Use native Blizzard formatter with custom breakpoints (Handles secrets + precision)
-	if (AbbreviateNumbers) then
-		return AbbreviateNumbers(number, largeNumberOptions)
-	end
-
-	-- Legacy Fallback
-	local success, result = pcall(function()
-		if( number < 9999 ) then
-			return number
-		elseif( number < 999999 ) then
-			return string.format("%.1fk", number / 1000)
-		elseif( number < 99999999 ) then
-			return string.format("%.2fm", number / 1000000)
-		end
-		return string.format("%dm", number / 1000000)
-	end)
-
-	if( success ) then return result end
-	return string.format("%s", number) -- Secret fallback
+	return AbbreviateNumbers(number, largeNumberOptions)
 end
 
 local smartNumberOptions = {config = CreateAbbreviateConfig({
@@ -451,21 +432,7 @@ local smartNumberOptions = {config = CreateAbbreviateConfig({
 function ShadowUF:SmartFormatNumber(number)
 	if( type(number) ~= "number" ) then return number end
 
-	if (AbbreviateNumbers) then
-		return AbbreviateNumbers(number, smartNumberOptions)
-	end
-
-	local success, result = pcall(function()
-		if( number < 999999 ) then
-			return number
-		elseif( number < 99999999 ) then
-			return string.format("%.2fm", number / 1000000)
-		end
-		return string.format("%dm", number / 1000000)
-	end)
-
-	if( success ) then return result end
-	return string.format("%s", number) -- Secret fallback
+	return AbbreviateNumbers(number, smartNumberOptions)
 end
 
 -- The digits sit in the link data where they're never drawn, the link still needs a text or the client prints its raw markup
@@ -496,8 +463,7 @@ end
 -- Compound tokens inherit secrecy from every unit in the chain, so targettarget on a boss is secret even when the ToT is a groupmate
 -- A secret token can't index the profile palette, C_ClassColor takes it but answers with the Blizzard colors
 function ShadowUF:GetClassColor(unit)
-	local resolved, isPlayer = pcall(UnitIsPlayer, unit)
-	if( not resolved or not isPlayer ) then
+	if( not UnitIsPlayer(unit) ) then
 		return nil
 	end
 
@@ -506,8 +472,8 @@ function ShadowUF:GetClassColor(unit)
 		return class and ShadowUF:Hex(ShadowUF.db.profile.classColors[class])
 	end
 
-	local ok, classColor = pcall(C_ClassColor.GetClassColor, class)
-	if( not ok or not classColor ) then
+	local classColor = C_ClassColor.GetClassColor(class)
+	if( not classColor ) then
 		return nil
 	end
 
@@ -516,18 +482,14 @@ end
 
 function ShadowUF:FormatShortTime(seconds)
 	if( type(seconds) ~= "number" ) then return seconds end
+	if( issecretvalue(seconds) ) then return "" end
 
-	local success, result = pcall(function()
-		if( seconds >= 3600 ) then
-			return string.format("%dh", seconds / 3600)
-		elseif( seconds >= 60 ) then
-			return string.format("%dm", seconds / 60)
-		end
-		return string.format("%ds", seconds)
-	end)
-
-	if( success ) then return result end
-	return ""
+	if( seconds >= 3600 ) then
+		return string.format("%dh", seconds / 3600)
+	elseif( seconds >= 60 ) then
+		return string.format("%dm", seconds / 60)
+	end
+	return string.format("%ds", seconds)
 end
 
 -- Name abbreviation
@@ -640,9 +602,7 @@ Tags.defaultTags = {
 		end
 	end]],
 	["guild"] = [[function(unit, unitOwner)
-		-- GetGuildInfo rejects compound unit tokens (targettarget...)
-		local ok, name = pcall(GetGuildInfo, unitOwner)
-		return ok and name or nil
+		return (GetGuildInfo(unitOwner))
 	end]],
 	["abbrev:name"] = [[function(unit, unitOwner)
 		local name = (UnitName(unitOwner))

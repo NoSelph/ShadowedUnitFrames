@@ -8692,8 +8692,7 @@ local function loadAuraIndicatorsOptions()
 					local aura = auraMap[info[#(info) - 1]]
 					if( not aura or ShadowUF.db.profile.auraIndicators.missing[aura] ) then return false end
 					if( not (C_Secrets and C_Secrets.GetSpellAuraSecrecy and Enum.SecrecyLevel) ) then return false end
-					local ok, secrecy = pcall(C_Secrets.GetSpellAuraSecrecy, Indicators.GetAuraKeySpellID(aura) or aura)
-					return ok and secrecy ~= Enum.SecrecyLevel.NeverSecret
+					return C_Secrets.GetSpellAuraSecrecy(Indicators.GetAuraKeySpellID(aura) or aura) ~= Enum.SecrecyLevel.NeverSecret
 				end,
 			},
 			delete = {
