@@ -129,6 +129,7 @@ function Tags:FastRegister(frame, parent)
 		-- Re-register anything that was already registered and is part of the parent
 		if( regFontStrings[fontString] and ( not parent or fontString.parentBar == parent ) ) then
 			fontString.UpdateTags = tagPool[regFontStrings[fontString]]
+			fontString.tickValues = nil
 			fontString:Show()
 		end
 	end
@@ -141,6 +142,7 @@ function Tags:FastUnregister(frame, parent)
 		-- Redirect the updates to not do anything and hide it
 		if( regFontStrings[fontString] and ( not parent or fontString.parentBar == parent ) ) then
 			fontString.UpdateTags = ShadowUF.noop
+			fontString.tickValues = nil
 			fontString:Hide()
 		end
 	end
@@ -149,7 +151,36 @@ end
 
 -- Register a font string with the tag system
 local powerEvents = {["UNIT_POWER_UPDATE"] = true, ["UNIT_POWER_FREQUENT"] = true, ["UNIT_MAXPOWER"] = true}
-local frequencyCache = {}
+local frequencyCache, tickOnlyCache = {}, {}
+
+-- A pass is one synchronous run of tag functions, a whole monitor tick or a single font string update, and what it holds is rebuilt at the next one
+local tickPass, updatePass, directPass = {groupTargets = {}}, {groupTargets = {}}, {groupTargets = {}}
+
+-- A secret GUID cannot key a table, on restricted maps that is the target of every member aiming at an NPC or an enemy
+function Tags:GroupTargetCounts(pass)
+	if( not pass ) then
+		pass = directPass
+		pass.targetsCounted = nil
+	end
+
+	local counts = pass.groupTargets
+	if( pass.targetsCounted ) then return counts end
+	pass.targetsCounted = true
+	table.wipe(counts)
+
+	local members = GetNumGroupMembers()
+	local inRaid = IsInRaid()
+	for i=1, members do
+		local member = inRaid and ShadowUF.raidUnits[i] or i == members and "player" or ShadowUF.partyUnits[i]
+		local guid = UnitGUID(ShadowUF.unitTarget[member])
+		if( not issecretvalue(guid) and guid ) then
+			counts[guid] = (counts[guid] or 0) + 1
+		end
+	end
+
+	return counts
+end
+
 -- There's no way to tell if a secret string is empty, WrapString only puts the affixes on when there's something between them
 local function addAffixes(str, pre, ap)
 	if( issecretvalue(str) and type(str) == "string" ) then
@@ -172,10 +203,12 @@ local function createTagFunction(tags, resetCache)
 
 	local args = {}
 	local lowestFrequency = 9999
+	local tickOnly
 
 	for tag in string.gmatch(tags, "%[(.-)%]") do
 		-- Tags that use pre or appends "foo(|)" etc need special matching, which is what this will handle
-		local cachedFunc = not resetCache and functionPool[tag] or ShadowUF.tagFunc[tag]
+		local pooledFunc = not resetCache and functionPool[tag]
+		local cachedFunc = pooledFunc or ShadowUF.tagFunc[tag]
 		if( not cachedFunc ) then
 			local hasPre, hasAp = true, true
 			local tagKey = select(2, string.match(tag, "(%b())([%w%p]+)(%b())"))
@@ -183,6 +216,7 @@ local function createTagFunction(tags, resetCache)
 			if( not tagKey ) then hasPre, hasAp = false, true tagKey = string.match(tag, "([%w%p]+)(%b())") end
 
 			frequencyCache[tag] = tagKey and (Tags.defaultFrequents[tagKey] or ShadowUF.db.profile.tags[tagKey] and ShadowUF.db.profile.tags[tagKey].frequency)
+			tickOnlyCache[tag] = tagKey and Tags.tickOnly[tagKey]
 
 			local tagFunc = tagKey and ShadowUF.tagFunc[tagKey]
 			if( tagFunc ) then
@@ -209,8 +243,10 @@ local function createTagFunction(tags, resetCache)
 
 				functionPool[tag] = cachedFunc
 			end
-		else
+		-- The pool is keyed by the tag with its affixes, what the bare tag resolves is cached when the wrapper is built
+		elseif( not pooledFunc ) then
 			frequencyCache[tag] = Tags.defaultFrequents[tag] or ShadowUF.db.profile.tags[tag] and ShadowUF.db.profile.tags[tag].frequency
+			tickOnlyCache[tag] = Tags.tickOnly[tag]
 		end
 
 
@@ -226,10 +262,15 @@ local function createTagFunction(tags, resetCache)
 		end
 
 		table.insert(args, cachedFunc)
+
+		if( tickOnlyCache[tag] ) then
+			tickOnly = tickOnly or {}
+			tickOnly[#(args)] = true
+		end
 	end
 
 	frequencyCache[tags] = lowestFrequency < 9999 and lowestFrequency or nil
-	tagPool[tags] = function(fontString, frame, event, unit, powerType)
+	tagPool[tags] = function(fontString, frame, event, unit, powerType, pass)
 		-- we can only run on frames with units set
 		if not fontString.parent.unitSUF or (not fontString.parent.configMode and not UnitExists(fontString.parent.unitSUF)) then
 			return
@@ -241,9 +282,28 @@ local function createTagFunction(tags, resetCache)
 			end
 		end
 
+		-- An event payload can land in the pass slot, only the monitor's own table counts as a shared pass
+		if( pass ~= tickPass ) then
+			pass = updatePass
+			pass.targetsCounted = nil
+		end
+
+		local held = tickOnly and event and fontString.tickValues
 		for id = 1, #args do
-			local ok, result = pcall(args[id], fontString.parent.unitSUF, fontString.parent.unitOwner, fontString)
-			temp[id] = (ok and result) or ""
+			if( held and tickOnly[id] ) then
+				temp[id] = held[id]
+			else
+				local ok, result = pcall(args[id], fontString.parent.unitSUF, fontString.parent.unitOwner, fontString, pass)
+				temp[id] = (ok and result) or ""
+			end
+		end
+
+		if( tickOnly and not held ) then
+			held = fontString.tickValues or {}
+			fontString.tickValues = held
+			for id in pairs(tickOnly) do
+				held[id] = temp[id]
+			end
 		end
 
 		fontString:SetFormattedText(formattedText, unpack(temp))
@@ -273,9 +333,10 @@ local function getFrequencyTier(frequency)
 end
 
 local function tierTick(bucket)
+	tickPass.targetsCounted = nil
 	for fontString in pairs(bucket.fontStrings) do
 		if fontString.parent and fontString.parent:IsVisible() and fontString.UpdateTags then
-			fontString:UpdateTags()
+			fontString:UpdateTags(nil, nil, nil, nil, tickPass)
 		end
 	end
 end
@@ -337,6 +398,7 @@ function Tags:Register(parent, fontString, tags, resetCache)
 	end
 
 	fontString.parent = parent
+	fontString.tickValues = nil
 	regFontStrings[fontString] = tags
 
 	-- And give other frames an easy way to force an update
@@ -368,6 +430,7 @@ function Tags:Unregister(fontString)
 	cancelMonitorTimer(fontString)
 	fontString.parent:UnregisterAll(fontString)
 	fontString.powerFilters = nil
+	fontString.tickValues = nil
 	fontString.UpdateTags = nil
 	fontString:SetText("")
 
@@ -410,13 +473,17 @@ function ShadowUF:Hex(r, g, b)
 	return string.format("|cff%02x%02x%02x", r * 255, g * 255, b * 255)
 end
 
+-- Korean and Chinese clients count in ten thousands, with no options AbbreviateNumbers uses the game's own units for them
+local locale = GetLocale()
+local westernUnits = locale ~= "koKR" and locale ~= "zhCN" and locale ~= "zhTW"
+
 -- AbbreviateNumbers gives floor(number / significandDivisor) / fractionDivisor with the abbreviation after it
 -- abbreviationIsGlobal defaults to true, which reads the abbreviation as a global string name
-local largeNumberOptions = {config = CreateAbbreviateConfig({
+local largeNumberOptions = westernUnits and {config = CreateAbbreviateConfig({
 	{breakpoint = 100000000, abbreviation = "m", significandDivisor = 1000000, fractionDivisor = 1, abbreviationIsGlobal = false},
 	{breakpoint = 1000000, abbreviation = "m", significandDivisor = 10000, fractionDivisor = 100, abbreviationIsGlobal = false},
 	{breakpoint = 10000, abbreviation = "k", significandDivisor = 100, fractionDivisor = 10, abbreviationIsGlobal = false},
-})}
+})} or nil
 
 function ShadowUF:FormatLargeNumber(number)
 	if( type(number) ~= "number" ) then return number end
@@ -424,9 +491,14 @@ function ShadowUF:FormatLargeNumber(number)
 	return AbbreviateNumbers(number, largeNumberOptions)
 end
 
-local smartNumberOptions = {config = CreateAbbreviateConfig({
+-- The Asian side reuses the game's own breakpoints and unit strings, it only drops the ones under a million
+local smartNumberOptions = {config = CreateAbbreviateConfig(westernUnits and {
 	{breakpoint = 100000000, abbreviation = "m", significandDivisor = 1000000, fractionDivisor = 1, abbreviationIsGlobal = false},
 	{breakpoint = 1000000, abbreviation = "m", significandDivisor = 10000, fractionDivisor = 100, abbreviationIsGlobal = false},
+} or {
+	{breakpoint = 1000000000, abbreviation = "SECOND_NUMBER_CAP_NO_SPACE", significandDivisor = 100000000, fractionDivisor = 1},
+	{breakpoint = 100000000, abbreviation = "SECOND_NUMBER_CAP_NO_SPACE", significandDivisor = 10000000, fractionDivisor = 10},
+	{breakpoint = 1000000, abbreviation = "FIRST_NUMBER_CAP_NO_SPACE", significandDivisor = 10000, fractionDivisor = 1},
 })}
 
 function ShadowUF:SmartFormatNumber(number)
@@ -1303,37 +1375,19 @@ Tags.defaultTags = {
 		if issecretvalue(absorb) then return ShadowUF:HideWhenZero(absorb, ShadowUF:FormatLargeNumber(absorb)) end
 		return absorb > 0 and ShadowUF:FormatLargeNumber(absorb)
 	end]],
-	-- UnitGUID is SecretWhenUnitIdentityRestricted, GUID comparisons crash in combat. No workaround.
-	--[==[
-	["unit:raid:targeting"] = [[function(unit, unitOwner, fontString)
+	["unit:raid:targeting"] = [[function(unit, unitOwner, fontString, pass)
 		if( GetNumGroupMembers() == 0 ) then return nil end
 		local guid = UnitGUID(unit)
+		if( issecretvalue(guid) ) then return nil end
 		if( not guid ) then return "0" end
-
-		local total = 0
-		for i=1, GetNumGroupMembers() do
-			local unit = ShadowUF.raidUnits[i]
-			if( UnitGUID(ShadowUF.unitTarget[unit]) == guid ) then
-				total = total + 1
-			end
-		end
-		return total
+		return ShadowUF.Tags:GroupTargetCounts(pass)[guid] or 0
 	end]],
-	["unit:raid:assist"] = [[function(unit, unitOwner, fontString)
+	["unit:raid:assist"] = [[function(unit, unitOwner, fontString, pass)
 		if( GetNumGroupMembers() == 0 ) then return nil end
-		local guid = UnitGUID(ShadowUF.unitTarget[unit])
-		if( not guid ) then return "--" end
-
-		local total = 0
-		for i=1, GetNumGroupMembers() do
-			local unit = ShadowUF.raidUnits[i]
-			if( UnitGUID(ShadowUF.unitTarget[unit]) == guid ) then
-				total = total + 1
-			end
-		end
-		return total
+		local target = ShadowUF.unitTarget[unit]
+		if( not UnitExists(target) ) then return "--" end
+		return ShadowUF.tagFunc["unit:raid:targeting"](target, unitOwner, fontString, pass)
 	end]],
-	]==]--
 }
 
 -- Forever has none of these resources, the tags leave the wizard and render empty in texts imported from retail
@@ -1440,11 +1494,16 @@ Tags.defaultFrequents = {
 	["status:time"] = 1,
 	["pvp:time"] = 1,
 	["scaled:threat"] = 1,
-	-- 12.0: Disabled
-	--["unit:raid:targeting"] = 0.50,
-	--["unit:raid:assist"] = 0.50,
+	["unit:raid:targeting"] = 0.50,
+	["unit:raid:assist"] = 0.50,
 	["monk:stagger"] = 0.25,
 	["monk:abs:stagger"] = 0.25
+}
+
+-- No event tells when these change, a text updated by an event shows the value of its last tick or full update again
+Tags.tickOnly = {
+	["unit:raid:targeting"] = true,
+	["unit:raid:assist"] = true,
 }
 
 -- Default tag categories
@@ -1536,9 +1595,8 @@ Tags.defaultCategories = {
 	["unit:color:sit"]			= "threat",
 	["unit:situation"]			= "threat",
 	["unit:color:aggro"]		= "threat",
-	-- 12.0: Disabled
-	--["unit:raid:assist"]		= "raid",
-	--["unit:raid:targeting"] 	= "raid",
+	["unit:raid:assist"]		= "raid",
+	["unit:raid:targeting"] 	= "raid",
 	["monk:chipoints"]			= "classspec",
 	["monk:stagger"]			= "classspec",
 	["monk:abs:stagger"]		= "classspec"
@@ -1633,9 +1691,8 @@ Tags.defaultHelp = {
 	["unit:situation"]			= L["Returns text based on the units general threat situation: Aggro for Aggro, High for being close to taking aggro, and Medium as a warning to be wary.|nThis cannot be used on target of target or focus target types of units."],
 	["unit:color:aggro"]		= L["Same as [unit:color:sit] except it only returns red if the unit has aggro, rather than transiting from yellow -> orange -> red."],
 	["color:aggro"]				= L["Same as [color:sit] except it only returns red if you have aggro, rather than transiting from yellow -> orange -> red."],
-	-- 12.0: Disabled
-	--["unit:raid:targeting"]		= L["How many people in your raid are targeting the unit, for example if you put this on yourself it will show how many people are targeting you. This includes you in the count!|n|nDisabled - unit identity comparisons are restricted in combat."],
-	--["unit:raid:assist"]		= L["How many people are assisting the unit, for example if you put this on yourself it will show how many people are targeting your target. This includes you in the count!|n|nDisabled - unit identity comparisons are restricted in combat."],
+	["unit:raid:targeting"]		= L["How many people in your raid are targeting the unit, for example if you put this on yourself it will show how many people are targeting you. This includes you in the count!"] .. "|n|n" .. L["Works in a party or a raid. Inside dungeons, raids, arenas and battlegrounds only people targeting a friendly player can be counted, the text stays empty for an enemy or an NPC."],
+	["unit:raid:assist"]		= L["How many people are assisting the unit, for example if you put this on yourself it will show how many people are targeting your target. This includes you in the count!"] .. "|n|n" .. L["Works in a party or a raid. Inside dungeons, raids, arenas and battlegrounds only people targeting a friendly player can be counted, the text stays empty for an enemy or an NPC."],
 	["monk:chipoints"]			= L["How many Chi points you currently have."],
 	["monk:stagger"]			= L["Shows the current staggered damage, if 12,000 damage is staggered, shows 12k."],
 	["monk:abs:stagger"]		= L["Shows the absolute staggered damage, if 16,000 damage is staggered, shows 16,000."]
@@ -1729,9 +1786,8 @@ Tags.defaultNames = {
 	["color:gensit"]			= L["Color code for general situation"],
 	["color:aggro"]				= L["Color code on aggro"],
 	["unit:color:aggro"]		= L["Unit color code on aggro"],
-	-- 12.0: Disabled
-	--["unit:raid:targeting"]		= L["Raid targeting unit"],
-	--["unit:raid:assist"]		= L["Raid assisting unit"],
+	["unit:raid:targeting"]		= L["Raid targeting unit"],
+	["unit:raid:assist"]		= L["Raid assisting unit"],
 	["monk:chipoints"]			= L["Chi Points"],
 	["monk:stagger"]			= L["Stagger (Monk)"],
 	["monk:abs:stagger"]		= L["Stagger (Monk/Absolute)"]
