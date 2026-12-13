@@ -1514,7 +1514,7 @@ function ShadowUF:HideBlizzardFrames()
 	end
 
 	if( self.db.profile.hidden.boss and not active_hiddens.boss ) then
-		hideBlizzardFrames(BossTargetFrameContainer)
+		hideBlizzardFrames(BossTargetFrameContainer, BossFrameContainer)
 
 		for i=1, MAX_BOSS_FRAMES do
 			local name = "Boss" .. i .. "TargetFrame"
