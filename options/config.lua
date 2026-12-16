@@ -16,6 +16,92 @@ local auraTextAnchorValues = {
 	["BOTTOMLEFT"] = L["Bottom Left"], ["BOTTOM"] = L["Bottom"], ["BOTTOMRIGHT"] = L["Bottom Right"],
 }
 
+-- Pandemic setting of an aura frame or an aura indicator, stored unset while it follows the general one
+local pandemicOverride = {
+	values = {general = L["General setting"], on = L["Enabled"], off = L["Disabled"]},
+	sorting = {"general", "on", "off"},
+	stored = {on = true, off = false},
+}
+function pandemicOverride.get(config)
+	local value = config and config.pandemic
+	if( value == nil ) then return "general" end
+	return value and "on" or "off"
+end
+
+-- Low time colors of the aura countdown, the same block serves the General defaults and each aura frame's text tab
+-- read and write reach the right table by key, locked greys the whole block out
+local function addLowTimeOptions(args, order, read, write, locked, hidden)
+	local function rowLocked(info, key)
+		return (locked and locked(info)) or not read(info, key)
+	end
+
+	args.lowTimeHeader = {
+		order = order,
+		type = "header",
+		name = L["Low time colors"],
+		hidden = hidden,
+	}
+	for index = 1, 2 do
+		local key = "lowTime" .. index
+		local rowOrder = order + index * 0.01
+		args[key] = {
+			order = rowOrder,
+			type = "toggle",
+			name = index == 1 and L["First threshold"] or L["Second threshold"],
+			desc = L["Colors the timer once the aura has fewer seconds left than the threshold. With two thresholds the lower one wins."],
+			hidden = hidden,
+			get = function(info) return read(info, key) and true or false end,
+			set = function(info, value) write(info, key, value) end,
+			disabled = locked,
+		}
+		args[key .. "Seconds"] = {
+			order = rowOrder + 0.001,
+			type = "range",
+			name = L["Seconds"],
+			min = 1, max = 60, step = 1,
+			hidden = hidden,
+			get = function(info) return read(info, key .. "Seconds") end,
+			set = function(info, value) write(info, key .. "Seconds", value) end,
+			disabled = function(info) return rowLocked(info, key) end,
+		}
+		args[key .. "Color"] = {
+			order = rowOrder + 0.002,
+			type = "color",
+			name = L["Color"],
+			hasAlpha = true,
+			hidden = hidden,
+			get = function(info)
+				local color = read(info, key .. "Color")
+				return color.r, color.g, color.b, color.a or 1
+			end,
+			set = function(info, r, g, b, a) write(info, key .. "Color", {r = r, g = g, b = b, a = a}) end,
+			disabled = function(info) return rowLocked(info, key) end,
+		}
+		args[key .. "Break"] = {order = rowOrder + 0.003, type = "description", name = "", hidden = hidden}
+	end
+	args.lowTimeSmooth = {
+		order = order + 0.03,
+		type = "toggle",
+		name = L["Smooth transition"],
+		desc = L["Blends into each color over the seconds before its threshold instead of switching at once."],
+		hidden = hidden,
+		get = function(info) return read(info, "lowTimeSmooth") and true or false end,
+		set = function(info, value) write(info, "lowTimeSmooth", value) end,
+		disabled = locked,
+	}
+	args.lowTimeLength = {
+		order = order + 0.031,
+		type = "range",
+		name = L["Length"],
+		desc = L["Seconds before a threshold over which the color blends in."],
+		min = 0.5, max = 10, step = 0.5,
+		hidden = hidden,
+		get = function(info) return read(info, "lowTimeLength") end,
+		set = function(info, value) write(info, "lowTimeLength", value) end,
+		disabled = function(info) return rowLocked(info, "lowTimeSmooth") end,
+	}
+end
+
 -- Shown by the color pickers when a profile has no stored value yet
 local dispelPaletteDefaults = {
 	Magic = {r = 0.2, g = 0.6, b = 1},
@@ -1422,6 +1508,19 @@ local function loadGeneralOptions()
 									queueLayoutReload()
 								end,
 							},
+							invertSwipe = {
+								order = 2.1,
+								type = "toggle",
+								name = L["Invert cooldown swipe"],
+								desc = L["The dark overlay starts full and uncovers the icon as the aura runs out, instead of covering it."],
+								get = function(info)
+									return ShadowUF.db.profile.auras.invertSwipe
+								end,
+								set = function(info, value)
+									ShadowUF.db.profile.auras.invertSwipe = value or nil
+									queueLayoutReload()
+								end,
+							},
 							spacingH = {
 								order = 2.2,
 								type = "range",
@@ -1454,7 +1553,7 @@ local function loadGeneralOptions()
 								order = 3,
 								type = "toggle",
 								name = L["Pandemic overlay"],
-								desc = L["Pulses an overlay on your own auras inside their pandemic window, where refreshing them carries the remaining time over. Color and opacity are set in the Colors tab."],
+								desc = L["Pulses an overlay on auras inside their pandemic window, where refreshing them carries the remaining time over. Other players' auras can pulse too, each aura frame and aura indicator has its own setting. Color and opacity are set in the Colors tab."],
 								width = "double",
 								get = function(info)
 									return ShadowUF.db.profile.auras.pandemic
@@ -2017,7 +2116,7 @@ local function loadGeneralOptions()
 								order = 7,
 								type = "color",
 								name = L["Pandemic overlay"],
-								desc = L["Color and opacity of the overlay pulsing on your own auras inside their pandemic window. Enabled in the general aura settings."],
+								desc = L["Color and opacity of the overlay pulsing on auras inside their pandemic window. Enabled in the general aura settings."],
 								width = "double",
 								hasAlpha = true,
 								set = function(info, r, g, b, a)
@@ -2235,6 +2334,14 @@ local function loadGeneralOptions()
 	ensureTextsReady()
 
 	-- Load text
+	addLowTimeOptions(options.args.general.args.general.args.cooldown.args, 11.7,
+		function(info, key) return ShadowUF.modules.auras:GetTimerSetting(nil, key) end,
+		function(info, key, value)
+			ShadowUF.db.profile.font[key] = value or nil
+			queueLayoutReload()
+		end,
+		nil, hideAdvancedOption)
+
 	for id, text in pairs(ShadowUF.db.profile.units.player.text) do
 		if( text.anchorTo ~= "" and not text.default ) then
 			addTextParent.args[id .. ":label"] = addTextLabel
@@ -3190,6 +3297,29 @@ local function loadUnitOptions()
 						return not (cfg and cfg.enabled)
 					end,
 				},
+				pandemic = {
+					order = 2.06,
+					type = "select",
+					name = L["Pandemic overlay"],
+					desc = L["Overrides the general Pandemic overlay option for this aura frame."],
+					hidden = hideWithoutContainers,
+					width = "full",
+					values = pandemicOverride.values,
+					sorting = pandemicOverride.sorting,
+					get = function(info)
+						local auraType = info[#(info) - 3]
+						return pandemicOverride.get(getAuraFrameConfig(info[2], auraType, frameIndex))
+					end,
+					set = function(info, value)
+						local auraType = info[#(info) - 3]
+						setAuraFrameValue(info[2], auraType, frameIndex, "pandemic", pandemicOverride.stored[value])
+					end,
+					disabled = function(info)
+						local auraType = info[#(info) - 3]
+						local cfg = getAuraFrameConfig(info[2], auraType, frameIndex)
+						return not (cfg and cfg.enabled)
+					end,
+				},
 				sortMethod = {
 					order = 2.1,
 					type = "select",
@@ -3912,6 +4042,10 @@ local function loadUnitOptions()
 					disabled = textFieldDisabled,
 				},
 		}
+		addLowTimeOptions(textArgs, 7.1,
+			function(info, key) return ShadowUF.modules.auras:GetTimerSetting(getAuraFrameConfig(info[2], info[#(info) - 3], frameIndex), key) end,
+			function(info, key, value) setAuraFrameValue(info[2], info[#(info) - 3], frameIndex, key, value) end,
+			textFieldDisabled)
 
 		return {type = "group", name = frameName, order = frameIndex, childGroups = "tab", args = {
 			general = {order = 1, type = "group", name = L["General"], args = frameArgs},
@@ -8838,6 +8972,21 @@ local function loadAuraIndicatorsOptions()
 						type = "toggle",
 						name = L["Enable for hostiles"],
 						desc = L["Checking this will show the indciator on hostile units."],
+					},
+					pandemic = {
+						order = 3.5,
+						type = "select",
+						name = L["Pandemic overlay"],
+						desc = L["Overrides the general Pandemic overlay option for this indicator, on every unit showing it."],
+						values = pandemicOverride.values,
+						sorting = pandemicOverride.sorting,
+						get = function(info)
+							return pandemicOverride.get(ShadowUF.db.profile.auraIndicators.indicators[info[#(info) - 2]])
+						end,
+						set = function(info, value)
+							ShadowUF.db.profile.auraIndicators.indicators[info[#(info) - 2]].pandemic = pandemicOverride.stored[value]
+							ShadowUF.Layout:Reload()
+						end,
 					},
 					anchorPoint = {
 						order = 4,

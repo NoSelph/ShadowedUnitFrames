@@ -250,7 +250,7 @@ function Indicators:OnLayoutApplied(frame)
 			indicator.cooldown:SetPoint("CENTER", 0, -1)
 			indicator.cooldown:SetHideCountdownNumbers(true)
 
-			indicator.stack = indicator:CreateFontString(nil, "OVERLAY")
+			indicator.stack = ShadowUF.modules.auras:CreateTextLayer(indicator, indicator.cooldown):CreateFontString(nil, "OVERLAY")
 			ShadowUF:SetFontAndShadow(indicator.stack, "Interface\\AddOns\\ShadowedUnitFrames\\media\\fonts\\Myriad Condensed Web.ttf", 12, "OUTLINE", 0, 0, 0, 1.0, 0.8, -0.8)
 			indicator.stack:SetPoint("BOTTOMRIGHT", indicator, "BOTTOMRIGHT", 1, 0)
 			indicator.stack:SetWidth(18)
@@ -311,8 +311,8 @@ for _, key in pairs(Indicators.auraFilters) do filterMap[key] = "filter-" .. key
 
 -- Fallback for out-of-combat rendering, compute the pandemic window manually here.
 -- We can deduce the start time at any point by subtracting the base duration from the extended duration, yielding the constant carryover cap.
-local function getPandemicStart(unit, auraInstanceID, caster, endTime)
-	if( not ShadowUF.db.profile.auras.pandemic or not auraInstanceID or not caster or not playerUnits[caster] ) then return nil end
+local function getPandemicStart(indicatorConfig, unit, auraInstanceID, caster, endTime)
+	if( not auraInstanceID or not caster or not playerUnits[caster] or not ShadowUF.modules.auras:IsPandemicEnabled(indicatorConfig) ) then return nil end
 
 	local ok, start = pcall(function()
 		local extended = C_UnitAuras.GetRefreshExtendedDuration(unit, auraInstanceID)
@@ -345,7 +345,6 @@ local function checkFilterAura(frame, type, isFriendly, name, texture, count, au
 	if( not category ) then return end
 
 	local applied = false
-	local pandemicStart = getPandemicStart(frame.unitSUF, auraInstanceID, caster, endTime)
 
 	for key, config in pairs(ShadowUF.db.profile.auraIndicators.indicators) do
 		local indicator = frame.auraIndicators[key]
@@ -362,7 +361,7 @@ local function checkFilterAura(frame, type, isFriendly, name, texture, count, au
 			indicator.colorR = nil
 			indicator.colorG = nil
 			indicator.colorB = nil
-			indicator.pandemicStart = pandemicStart
+			indicator.pandemicStart = getPandemicStart(config, frame.unitSUF, auraInstanceID, caster, endTime)
 			indicator.dispelName = auraType
 			indicator.dispelHarmful = type == "debuffs"
 
@@ -403,7 +402,8 @@ local function applySpecificAura(frame, key, type, name, texture, count, auraTyp
 
 	if( priority <= indicator.priority ) then return end
 
-	indicator.showStack = ShadowUF.db.profile.auraIndicators.indicators[auraConfig.indicator].showStack
+	local indicatorConfig = ShadowUF.db.profile.auraIndicators.indicators[auraConfig.indicator]
+	indicator.showStack = indicatorConfig.showStack
 	indicator.priority = priority
 	indicator.showIcon = auraConfig.icon
 	indicator.showDuration = auraConfig.duration
@@ -415,7 +415,7 @@ local function applySpecificAura(frame, key, type, name, texture, count, auraTyp
 	indicator.colorR = color.r
 	indicator.colorG = color.g
 	indicator.colorB = color.b
-	indicator.pandemicStart = getPandemicStart(frame.unitSUF, auraInstanceID, caster, endTime)
+	indicator.pandemicStart = getPandemicStart(indicatorConfig, frame.unitSUF, auraInstanceID, caster, endTime)
 	indicator.dispelName = auraType
 	indicator.dispelHarmful = type == "debuffs"
 
@@ -688,8 +688,9 @@ local function makeIndicatorSlotStyler(display, isHarmful)
 			texture:SetColorTexture(display.r or 1, display.g or 1, display.b or 1)
 		end
 
+		local cooldown
 		if( display.duration ) then
-			local cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
+			cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
 			cooldown:SetAllPoints(button)
 			cooldown:SetReverse(true)
 			cooldown:SetHideCountdownNumbers(true)
@@ -697,18 +698,21 @@ local function makeIndicatorSlotStyler(display, isHarmful)
 		end
 
 		if( display.showStack ) then
-			local stack = button:CreateFontString(nil, "OVERLAY")
+			local stack = (cooldown and ShadowUF.modules.auras:CreateTextLayer(button, cooldown) or button):CreateFontString(nil, "OVERLAY")
 			ShadowUF:SetFontAndShadow(stack, "Interface\\AddOns\\ShadowedUnitFrames\\media\\fonts\\Myriad Condensed Web.ttf", 10, "OUTLINE", 0, 0, 0, 1.0, 0.8, -0.8)
 			stack:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", 1, 0)
 			stack:SetJustifyH("RIGHT")
 			pcall(button.SetApplicationCount, button, stack, {})
 		end
 
-		-- Only the player's own auras ever get a pandemic window, so no per-slot gating is needed
 		-- Slot icons live in OVERLAY sublevel 0 (dispel border at 1), the pandemic texture goes above both
-		if( ShadowUF.db.profile.auras.pandemic and ShadowUF.modules.auras.CreatePandemicOverlay ) then
-			local overlay = ShadowUF.modules.auras:CreatePandemicOverlay(button, "OVERLAY", 2)
+		if( display.pandemic ) then
+			local overlay, pulse = ShadowUF.modules.auras:CreatePandemicOverlay(button, "OVERLAY", 2)
 			pcall(button.AddPandemicRegion, button, overlay)
+			if( cooldown ) then
+				ShadowUF.modules.auras:AddPandemicSwipeFade(pulse, cooldown)
+			end
+			button:AddPandemicActiveAnimation(pulse)
 		end
 
 		button:SetMouseMotionEnabled(false)
@@ -743,7 +747,7 @@ function Indicators:BuildIndicatorSlots(frame)
 					tracked = tracked or {}
 					signatureParts = signatureParts or {}
 					tracked[key] = auraConfig
-					table.insert(signatureParts, key .. "@" .. rankSignature(key) .. "@" .. auraConfig.indicator .. "@" .. tostring(auraConfig.player) .. "@" .. tostring(auraConfig.icon) .. "@" .. tostring(auraConfig.duration) .. "@" .. tostring(indicatorConfig.showStack) .. "@" .. tostring(auraConfig.priority) .. "@" .. tostring(indicatorConfig.friendly) .. "@" .. tostring(indicatorConfig.hostile))
+					table.insert(signatureParts, key .. "@" .. rankSignature(key) .. "@" .. auraConfig.indicator .. "@" .. tostring(auraConfig.player) .. "@" .. tostring(auraConfig.icon) .. "@" .. tostring(auraConfig.duration) .. "@" .. tostring(indicatorConfig.showStack) .. "@" .. tostring(auraConfig.priority) .. "@" .. tostring(indicatorConfig.friendly) .. "@" .. tostring(indicatorConfig.hostile) .. "@" .. tostring(auras:IsPandemicEnabled(indicatorConfig)))
 				end
 			end
 		end
@@ -752,14 +756,15 @@ function Indicators:BuildIndicatorSlots(frame)
 		for key, indicatorConfig in pairs(ShadowUF.db.profile.auraIndicators.indicators) do
 			local filters = ShadowUF.db.profile.auraIndicators.filters[key]
 			if( filters and (indicatorConfig.friendly or indicatorConfig.hostile) and frame.auraIndicators[key] ) then
+				local pandemic = auras:IsPandemicEnabled(indicatorConfig)
 				for _, category in ipairs(Indicators.auraFilters) do
 					local filterCfg = filters[category]
 					local unitDisabled = unitConfig["filter-" .. category]
 					if( filterCfg and filterCfg.enabled and not unitDisabled ) then
 						categorySlots = categorySlots or {}
 						signatureParts = signatureParts or {}
-						table.insert(categorySlots, { key = key, category = category, duration = filterCfg.duration, showStack = indicatorConfig.showStack, priority = filterCfg.priority, friendly = indicatorConfig.friendly, hostile = indicatorConfig.hostile })
-						table.insert(signatureParts, "cat@" .. key .. "@" .. category .. "@" .. tostring(filterCfg.duration) .. "@" .. tostring(indicatorConfig.showStack) .. "@" .. tostring(filterCfg.priority) .. "@" .. tostring(indicatorConfig.friendly) .. "@" .. tostring(indicatorConfig.hostile))
+						table.insert(categorySlots, { key = key, category = category, duration = filterCfg.duration, showStack = indicatorConfig.showStack, priority = filterCfg.priority, friendly = indicatorConfig.friendly, hostile = indicatorConfig.hostile, pandemic = pandemic })
+						table.insert(signatureParts, "cat@" .. key .. "@" .. category .. "@" .. tostring(filterCfg.duration) .. "@" .. tostring(indicatorConfig.showStack) .. "@" .. tostring(filterCfg.priority) .. "@" .. tostring(indicatorConfig.friendly) .. "@" .. tostring(indicatorConfig.hostile) .. "@" .. tostring(pandemic))
 					end
 				end
 			end
@@ -773,7 +778,7 @@ function Indicators:BuildIndicatorSlots(frame)
 		-- Border styling is frozen at slot creation
 		local auras = ShadowUF.modules.auras
 		local colorsKey = auras.GetDispelColorsKey and auras:GetDispelColorsKey() or ""
-		signature = ShadowUF.db.profile.auras.borderType .. "#" .. tostring(ShadowUF.db.profile.auras.pandemic) .. "#" .. colorsKey .. "##" .. table.concat(signatureParts, ";")
+		signature = ShadowUF.db.profile.auras.borderType .. "#" .. colorsKey .. "##" .. table.concat(signatureParts, ";")
 	end
 	if( frame.auraIndicators.slotContainer and frame.auraIndicators.slotSignature == signature ) then
 		pcall(frame.auraIndicators.slotContainer.SetUnit, frame.auraIndicators.slotContainer, frame.unitSUF)
@@ -791,7 +796,7 @@ function Indicators:BuildIndicatorSlots(frame)
 	container:Hide()
 
 	-- Overlapping slots of the same indicator stack and the configured priority drives the draw order
-	-- Each slot gets a 2-level band (button + its child cooldown) so a lower slot's swipe can never bleed through the icon drawn above it, even when priorities are equal (deterministic key tiebreak)
+	-- Each slot gets a 3-level band (button, its child cooldown, its text layer) so nothing of a lower slot can bleed through the icon drawn above it, even when priorities are equal (deterministic key tiebreak)
 	local descriptors = {}
 	if( tracked ) then
 		for auraKey, auraConfig in pairs(tracked) do
@@ -802,6 +807,7 @@ function Indicators:BuildIndicatorSlots(frame)
 			for id in pairs(rankSets[auraKey] or {}) do candidateFilters.includeSpellIDs[id] = true end
 			-- Self-cast scoping rides the PLAYER token, the isFromPlayerOrPlayerPet candidate only discriminates non-secret auras (legacy OOC path compares the caster itself)
 			local playerToken = auraConfig.player and "|PLAYER" or ""
+			local pandemic = auras:IsPandemicEnabled(indicatorConfig)
 
 			-- Blizzard skips spell ID candidate filters for helpful auras on units we can't assist and for harmful ones on units we can (fail-open, every aura passes and lights the slot).
 			-- Each reaction side gets its own slot, only active where the filter is enforced, which also makes DoT tracking on enemies work (enforced there even for secret spells)
@@ -812,7 +818,7 @@ function Indicators:BuildIndicatorSlots(frame)
 					key = slotName .. "h" .. spellID,
 					filter = "HELPFUL" .. playerToken,
 					activeWhen = "assist",
-					display = { icon = auraConfig.icon, r = auraConfig.r, g = auraConfig.g, b = auraConfig.b, duration = auraConfig.duration, showStack = indicatorConfig.showStack },
+					display = { icon = auraConfig.icon, r = auraConfig.r, g = auraConfig.g, b = auraConfig.b, duration = auraConfig.duration, showStack = indicatorConfig.showStack, pandemic = pandemic },
 					options = { candidateFilters = candidateFilters },
 				})
 			end
@@ -823,7 +829,7 @@ function Indicators:BuildIndicatorSlots(frame)
 					key = slotName .. "d" .. spellID,
 					filter = "HARMFUL" .. playerToken,
 					activeWhen = "noassist",
-					display = { icon = auraConfig.icon, r = auraConfig.r, g = auraConfig.g, b = auraConfig.b, duration = auraConfig.duration, showStack = indicatorConfig.showStack },
+					display = { icon = auraConfig.icon, r = auraConfig.r, g = auraConfig.g, b = auraConfig.b, duration = auraConfig.duration, showStack = indicatorConfig.showStack, pandemic = pandemic },
 					options = { candidateFilters = candidateFilters },
 				})
 			end
@@ -834,11 +840,11 @@ function Indicators:BuildIndicatorSlots(frame)
 		for _, slot in ipairs(categorySlots) do
 			if( slot.category == "curable" ) then
 				if( slot.friendly ) then
-					table.insert(descriptors, { indicator = slot.key, priority = slot.priority or 0, key = "curable-" .. slot.key, filter = "HARMFUL|RAID", activeWhen = "assist", display = { icon = true, duration = slot.duration, showStack = slot.showStack }, options = {} })
+					table.insert(descriptors, { indicator = slot.key, priority = slot.priority or 0, key = "curable-" .. slot.key, filter = "HARMFUL|RAID", activeWhen = "assist", display = { icon = true, duration = slot.duration, showStack = slot.showStack, pandemic = slot.pandemic }, options = {} })
 				end
 				if( slot.hostile ) then
 					-- Purgeable/soothable buffs on the hostile side, the group-scoped token is the only one for helpful auras
-					table.insert(descriptors, { indicator = slot.key, priority = slot.priority or 0, key = "curableh-" .. slot.key, filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", activeWhen = "noassist", display = { icon = true, duration = slot.duration, showStack = slot.showStack }, options = {} })
+					table.insert(descriptors, { indicator = slot.key, priority = slot.priority or 0, key = "curableh-" .. slot.key, filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", activeWhen = "noassist", display = { icon = true, duration = slot.duration, showStack = slot.showStack, pandemic = slot.pandemic }, options = {} })
 				end
 			end
 		end
@@ -855,7 +861,7 @@ function Indicators:BuildIndicatorSlots(frame)
 	for _, descriptor in ipairs(descriptors) do
 		indicatorRank[descriptor.indicator] = (indicatorRank[descriptor.indicator] or 0) + 1
 		descriptor.display.anchorTo = frame.auraIndicators[descriptor.indicator]
-		descriptor.display.frameLevel = frame.topFrameLevel + 7 + indicatorRank[descriptor.indicator] * 2
+		descriptor.display.frameLevel = frame.topFrameLevel + 6 + indicatorRank[descriptor.indicator] * 3
 		descriptor.options.initializeFrame = makeIndicatorSlotStyler(descriptor.display, string.find(descriptor.filter, "HARMFUL", 1, true) ~= nil)
 		if( pcall(container.AddAuraSlot, container, descriptor.key, descriptor.filter, descriptor.options) ) then
 			slotRecords[descriptor.key] = { candidates = descriptor.options.candidateFilters, activeWhen = descriptor.activeWhen }
@@ -872,30 +878,45 @@ function Indicators:BuildIndicatorSlots(frame)
 	ensureSlotCombatWatcher()
 end
 
+local function hidePandemicOverlay(indicator)
+	if( not indicator.pandemic ) then return end
+	indicator.pandemicPulse:Stop()
+	indicator.pandemic:Hide()
+end
+
+-- Runs on every pass inside the window, a pulse already under way is left alone
+local function showPandemicOverlay(indicator)
+	indicator.pandemic:Show()
+	if( not indicator.pandemicPulse:IsPlaying() ) then
+		indicator.pandemicPulse:Play()
+	end
+end
+
 -- Each pass bumps the token, so a pending arm timer from the previous aura state can never show a stale overlay
 local function updatePandemicOverlay(indicator)
 	indicator.pandemicToken = (indicator.pandemicToken or 0) + 1
 
 	local start = indicator.pandemicStart
 	if( not start ) then
-		if( indicator.pandemic ) then indicator.pandemic:Hide() end
+		hidePandemicOverlay(indicator)
 		return
 	end
 
 	if( not indicator.pandemic ) then
 		-- Icon and border live in OVERLAY 0/1, the pandemic texture goes above both
-		indicator.pandemic = ShadowUF.modules.auras:CreatePandemicOverlay(indicator, "OVERLAY", 2)
+		indicator.pandemic, indicator.pandemicPulse = ShadowUF.modules.auras:CreatePandemicOverlay(indicator, "OVERLAY", 2)
+		ShadowUF.modules.auras:AddPandemicSwipeFade(indicator.pandemicPulse, indicator.cooldown)
 	end
 
 	local delay = start - GetTime()
 	if( delay <= 0 ) then
-		indicator.pandemic:Show()
+		showPandemicOverlay(indicator)
 	else
-		indicator.pandemic:Hide()
+		hidePandemicOverlay(indicator)
 		local token = indicator.pandemicToken
 		C_Timer.After(delay + 0.05, function()
 			if( indicator.pandemicToken == token and indicator.pandemicStart and indicator:IsShown() ) then
-				indicator.pandemic:Show()
+				showPandemicOverlay(indicator)
 			end
 		end)
 	end

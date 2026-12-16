@@ -108,8 +108,6 @@ function Auras:GetDispelColorsKey()
 	return table.concat(parts, ":")
 end
 
--- Overlay on the icon, pulsing between zero and the configured alpha
--- Shown while the aura sits in its pandemic window
 -- The template opts containers into Edit Mode preview auras, our placeholders come from config mode instead
 function Auras:ApplyContainerDefaults(container)
 	if( container.SetEditModePreviewEnabled ) then
@@ -117,6 +115,22 @@ function Auras:ApplyContainerDefaults(container)
 	end
 end
 
+-- A cooldown is a child frame and draws over every region of its button, text that has to stay readable sits on a frame one level above it
+function Auras:CreateTextLayer(button, cooldown, template)
+	local layer = CreateFrame("Frame", nil, button, template)
+	layer:SetAllPoints(button)
+	layer:SetFrameLevel(cooldown:GetFrameLevel() + 1)
+	return layer
+end
+
+-- An aura frame or an indicator carries its own pandemic setting, unset it follows the general one
+function Auras:IsPandemicEnabled(config)
+	local enabled = config.pandemic
+	if( enabled == nil ) then enabled = ShadowUF.db.profile.auras.pandemic end
+	return enabled and true or false
+end
+
+-- The pulse comes back stopped, Blizzard plays a group registered on a container button and we play the others
 function Auras:CreatePandemicOverlay(button, layer, sublevel)
 	local color = ShadowUF.db.profile.auraColors.pandemic
 
@@ -126,21 +140,43 @@ function Auras:CreatePandemicOverlay(button, layer, sublevel)
 
 	local pulse = overlay:CreateAnimationGroup()
 	pulse:SetLooping("REPEAT")
-	local fadeOut = pulse:CreateAnimation("Alpha")
-	fadeOut:SetFromAlpha(1)
-	fadeOut:SetToAlpha(0)
-	fadeOut:SetDuration(0.6)
-	fadeOut:SetOrder(1)
-	fadeOut:SetSmoothing("IN_OUT")
+	-- The loop starts at its clear end so entering the pandemic window fades in
 	local fadeIn = pulse:CreateAnimation("Alpha")
 	fadeIn:SetFromAlpha(0)
 	fadeIn:SetToAlpha(1)
 	fadeIn:SetDuration(0.6)
-	fadeIn:SetOrder(2)
+	fadeIn:SetOrder(1)
 	fadeIn:SetSmoothing("IN_OUT")
-	pulse:Play()
+	local fadeOut = pulse:CreateAnimation("Alpha")
+	fadeOut:SetFromAlpha(1)
+	fadeOut:SetToAlpha(0)
+	fadeOut:SetDuration(0.6)
+	fadeOut:SetOrder(2)
+	fadeOut:SetSmoothing("IN_OUT")
 
-	return overlay
+	return overlay, pulse
+end
+
+-- Cooldown frame alpha at the low point of the pulse, the countdown numbers belong to that frame and dim with it
+local PANDEMIC_SWIPE_LOW = 0.5
+
+-- The swipe fades out as the overlay peaks so the color shows through it
+-- A group registered with Blizzard takes no more animations, this goes in first
+function Auras:AddPandemicSwipeFade(pulse, cooldown)
+	local swipeOut = pulse:CreateAnimation("Alpha")
+	swipeOut:SetTarget(cooldown)
+	swipeOut:SetFromAlpha(1)
+	swipeOut:SetToAlpha(PANDEMIC_SWIPE_LOW)
+	swipeOut:SetDuration(0.6)
+	swipeOut:SetOrder(1)
+	swipeOut:SetSmoothing("IN_OUT")
+	local swipeIn = pulse:CreateAnimation("Alpha")
+	swipeIn:SetTarget(cooldown)
+	swipeIn:SetFromAlpha(PANDEMIC_SWIPE_LOW)
+	swipeIn:SetToAlpha(1)
+	swipeIn:SetDuration(0.6)
+	swipeIn:SetOrder(2)
+	swipeIn:SetSmoothing("IN_OUT")
 end
 
 local function getBorderColorMap(stealableOnly)
@@ -437,13 +473,13 @@ local function updateButton(id, group, config)
 
 		button.cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
 		button.cooldown:SetAllPoints(button)
-		button.cooldown:SetReverse(true)
+		button.cooldown:SetReverse(not ShadowUF.db.profile.auras.invertSwipe)
 		button.cooldown:SetDrawEdge(false)
 		button.cooldown:SetDrawSwipe(true)
 		button.cooldown:SetSwipeColor(0, 0, 0, ShadowUF.db.profile.auras.cooldownSwipeAlpha or 0.8)
 		button.cooldown:Hide()
 
-		button.stack = button:CreateFontString(nil, "OVERLAY")
+		button.stack = Auras:CreateTextLayer(button, button.cooldown):CreateFontString(nil, "OVERLAY")
 		button.stack:SetHeight(1)
 		button.stack:SetWidth(1)
 		button.stack:SetAllPoints(button)
@@ -495,11 +531,102 @@ local function updateButton(id, group, config)
 	Auras:UpdateCooldownText(button, config)
 end
 
+-- Low time colors of the countdown, the seconds left under which a color takes over
+Auras.lowTimeDefaults = {
+	lowTime1Seconds = 10, lowTime1Color = {r = 1, g = 0.82, b = 0, a = 1},
+	lowTime2Seconds = 3, lowTime2Color = {r = 1, g = 0.1, b = 0.1, a = 1},
+	lowTimeLength = 2,
+}
+
+function Auras:GetTimerSetting(config, key)
+	local value = config and config[key]
+	if( value == nil ) then value = ShadowUF.db.profile.font[key] end
+	if( value == nil ) then value = self.lowTimeDefaults[key] end
+	return value
+end
+
+local function colorKey(color)
+	return string.format("%.2f,%.2f,%.2f,%.2f", color.r, color.g, color.b, color.a or 1)
+end
+
+local function curveColor(color)
+	return CreateColor(color.r, color.g, color.b, color.a or 1)
+end
+
+-- One shared table per distinct setting, the key carries every input
+local timerColorOptions = {}
+local timerBaseColor = {r = 1, g = 1, b = 1, a = 1}
+function Auras:GetTimerColorOptions(config)
+	config = textConfig(config)
+	local hideCC = config and config.disableBlizzardCC
+	if( hideCC == nil ) then hideCC = ShadowUF.db.profile.blizzardcc end
+	if( hideCC or ShadowUF.db.profile.auras.disableCooldown ) then return nil end
+
+	-- The lower threshold wins under both, a second one on the same second is ignored
+	local low, high
+	for index = 1, 2 do
+		local prefix = "lowTime" .. index
+		if( self:GetTimerSetting(config, prefix) ) then
+			local threshold = { seconds = self:GetTimerSetting(config, prefix .. "Seconds"), color = self:GetTimerSetting(config, prefix .. "Color") }
+			if( not low ) then
+				low = threshold
+			elseif( threshold.seconds < low.seconds ) then
+				low, high = threshold, low
+			elseif( threshold.seconds > low.seconds ) then
+				high = threshold
+			end
+		end
+	end
+	if( not low ) then return nil end
+
+	local base = (config and config.cooldownFontColor) or ShadowUF.db.profile.font.cooldownColor or timerBaseColor
+	local length = self:GetTimerSetting(config, "lowTimeSmooth") and self:GetTimerSetting(config, "lowTimeLength") or 0
+	local key = string.format("%s|%s:%s|%s|%s", colorKey(base), low.seconds, colorKey(low.color), high and (high.seconds .. ":" .. colorKey(high.color)) or "", length)
+	local options = timerColorOptions[key]
+	if( options ) then return options end
+
+	local curve = C_CurveUtil.CreateColorCurve()
+	local above = curveColor(high and high.color or base)
+	curve:AddPoint(0, curveColor(low.color))
+	if( length > 0 ) then
+		-- The blend toward a threshold ends on it and never starts above the next threshold
+		curve:SetType(Enum.LuaCurveType.Cosine)
+		local blendEnd = low.seconds + (high and math.min(length, high.seconds - low.seconds) or length)
+		curve:AddPoint(low.seconds, curveColor(low.color))
+		curve:AddPoint(blendEnd, above)
+		if( high ) then
+			if( high.seconds > blendEnd ) then curve:AddPoint(high.seconds, above) end
+			curve:AddPoint(high.seconds + length, curveColor(base))
+		end
+	else
+		-- A step curve holds a point's color up to the next point
+		curve:SetType(Enum.LuaCurveType.Step)
+		curve:AddPoint(low.seconds, above)
+		if( high ) then curve:AddPoint(high.seconds, curveColor(base)) end
+	end
+
+	options = { textColor = { curve = curve, property = Enum.DurationTextBindingProperty.RemainingDuration } }
+	timerColorOptions[key] = options
+	return options
+end
+
+-- The button's duration text binding tints the cooldown's own countdown and leaves its number format to the cooldown
+local function applyTimerColor(record, options)
+	if( record.timerColor == options ) then return end
+	record.timerColor = options
+	if( options ) then
+		record.button:SetDurationText(record.cooldown:GetCountdownFontString(), options)
+	else
+		record.button:ClearDurationText()
+	end
+end
+
 function Auras:UpdateCooldownText(button, config)
 	if( not button or not button.cooldown ) then return end
 	config = textConfig(config)
 
 	button.cooldown:SetSwipeColor(0, 0, 0, ShadowUF.db.profile.auras.cooldownSwipeAlpha or 0.8)
+	button.cooldown:SetReverse(not ShadowUF.db.profile.auras.invertSwipe)
 
 	-- Try to get the cooldown text region if we haven't already
 	if( not button.cooldown.timerText ) then
@@ -666,14 +793,15 @@ local function buildSections(auraType, config)
 	local sections = {}
 	local largeSize = math.floor(config.size * (config.selfScale or 1.30) + 0.5)
 	local sortMethod = config.sortMethod
+	local pandemic = Auras:IsPandemicEnabled(config)
 	if( config.enlarge and config.enlarge.PLAYER and not filterString:find("PLAYER", nil, true) ) then
-		table.insert(sections, { filterString = filterString .. "|PLAYER", size = largeSize, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = ShadowUF.db.profile.auras.pandemic, tokens = splitTokens(filterValue .. "|PLAYER") })
-		table.insert(sections, { filterString = filterString .. "|!PLAYER", size = config.size, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = ShadowUF.db.profile.auras.pandemic, tokens = splitTokens(filterValue) })
+		table.insert(sections, { filterString = filterString .. "|PLAYER", size = largeSize, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = pandemic, tokens = splitTokens(filterValue .. "|PLAYER") })
+		table.insert(sections, { filterString = filterString .. "|!PLAYER", size = config.size, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = pandemic, tokens = splitTokens(filterValue) })
 	elseif( config.enlarge and config.enlarge.PLAYER ) then
 		-- Filter is already player-only; everything shows enlarged
-		table.insert(sections, { filterString = filterString, size = largeSize, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = ShadowUF.db.profile.auras.pandemic, tokens = splitTokens(filterValue) })
+		table.insert(sections, { filterString = filterString, size = largeSize, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = pandemic, tokens = splitTokens(filterValue) })
 	else
-		table.insert(sections, { filterString = filterString, size = config.size, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = ShadowUF.db.profile.auras.pandemic, tokens = splitTokens(filterValue) })
+		table.insert(sections, { filterString = filterString, size = config.size, auraType = auraType, customFilter = customFilter, sortMethod = sortMethod, hideOrigin = config.hideOrigin, pandemic = pandemic, tokens = splitTokens(filterValue) })
 	end
 
 	if( config.sections ) then
@@ -687,7 +815,7 @@ local function buildSections(auraType, config)
 					fs = fs .. "|" .. extraFilter
 				end
 				fs = fs .. customPlayerToken(extraCustom)
-				table.insert(sections, { filterString = fs, size = extra.size or config.size, auraType = auraType, customFilter = extraCustom, sortMethod = extra.sortMethod, maxCount = extra.maxCount, hideOrigin = extra.hideOrigin, pandemic = ShadowUF.db.profile.auras.pandemic, tokens = splitTokens(extraFilter) })
+				table.insert(sections, { filterString = fs, size = extra.size or config.size, auraType = auraType, customFilter = extraCustom, sortMethod = extra.sortMethod, maxCount = extra.maxCount, hideOrigin = extra.hideOrigin, pandemic = pandemic, tokens = splitTokens(extraFilter) })
 			end
 		end
 	end
@@ -913,8 +1041,10 @@ local function makeButtonInitializer(group, config, section, sectionIndex)
 
 		-- Blizzard shows the region while the aura sits in its pandemic window, refreshing it there carries the remaining time over
 		-- We never read that state, the looping animation only modulates opacity so the peak stays at the configured alpha
+		local pandemicPulse
 		if( pandemicColor ) then
-			local pandemic = Auras:CreatePandemicOverlay(button)
+			local pandemic
+			pandemic, pandemicPulse = Auras:CreatePandemicOverlay(button)
 			record.pandemic = pandemic
 			-- The region becomes an inbound script object once Blizzard owns it so the mask goes on first
 			if( borderType == "blizzard" ) then
@@ -925,7 +1055,7 @@ local function makeButtonInitializer(group, config, section, sectionIndex)
 
 		local cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
 		cooldown:SetAllPoints(button)
-		cooldown:SetReverse(true)
+		cooldown:SetReverse(not ShadowUF.db.profile.auras.invertSwipe)
 		cooldown:SetDrawEdge(false)
 		cooldown:SetDrawSwipe(true)
 		-- The swipe takes no mask, Blizzard ships a pre-rounded asset that matches the rounded icon
@@ -938,9 +1068,12 @@ local function makeButtonInitializer(group, config, section, sectionIndex)
 			pcall(button.SetDurationCooldown, button, cooldown)
 		end
 		record.cooldown = cooldown
+		if( sectionIndex ~= 0 ) then
+			applyTimerColor(record, Auras:GetTimerColorOptions(config))
+		end
 		Auras:UpdateCooldownText(record, config)
 
-		local stack = button:CreateFontString(nil, "OVERLAY")
+		local stack = Auras:CreateTextLayer(button, cooldown):CreateFontString(nil, "OVERLAY")
 		stack:SetJustifyV("BOTTOM")
 		stack:SetJustifyH("RIGHT")
 		record.stack = stack
@@ -960,6 +1093,11 @@ local function makeButtonInitializer(group, config, section, sectionIndex)
 		-- "exceptAuras" keeps aura tooltips visible in combat
 		local tooltipMode = ShadowUF.db.profile.tooltipCombat
 		button:SetHideTooltipInCombat((tooltipMode == true or tooltipMode == "all") and true or false)
+
+		if( pandemicPulse ) then
+			Auras:AddPandemicSwipeFade(pandemicPulse, cooldown)
+			button:AddPandemicActiveAnimation(pandemicPulse)
+		end
 	end
 end
 
@@ -1001,10 +1139,10 @@ local function createWeaponEnchantButton(row)
 	button.border:SetVertexColor(0.6, 0.6, 0.6)
 	button.cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate, DisableUntrustedLayoutScriptsTemplate")
 	button.cooldown:SetAllPoints(button)
-	button.cooldown:SetReverse(true)
+	button.cooldown:SetReverse(not ShadowUF.db.profile.auras.invertSwipe)
 	button.cooldown:SetDrawEdge(false)
 	button.cooldown:SetDrawSwipe(true)
-	button.stack = button:CreateFontString(nil, "OVERLAY")
+	button.stack = Auras:CreateTextLayer(button, button.cooldown, "DisableUntrustedLayoutScriptsTemplate"):CreateFontString(nil, "OVERLAY")
 	button.stack:SetJustifyV("BOTTOM")
 	button.stack:SetJustifyH("RIGHT")
 	button:SetScript("OnEnter", weaponEnchantOnEnter)
@@ -1290,6 +1428,7 @@ local function configureGroupContainer(frame, group, config, extraSections)
 	local tooltipMode = ShadowUF.db.profile.tooltipCombat
 	local hideAuraTooltips = (tooltipMode == true or tooltipMode == "all") and true or false
 	local blizzardBorder = ShadowUF.db.profile.auras.borderType == "blizzard"
+	local timerColor = Auras:GetTimerColorOptions(config)
 	for _, record in ipairs(group.containerButtons) do
 		-- Sizes are runtime (not in the structural signature), resize the button and its regions to the current section size
 		local size
@@ -1310,6 +1449,10 @@ local function configureGroupContainer(frame, group, config, extraSections)
 
 		pcall(record.button.SetMouseMotionEnabled, record.button, motionEnabled)
 		record.button:SetHideTooltipInCombat(hideAuraTooltips)
+		-- Clearing the tint leaves its last color on the text, the default one is put back right after
+		if( record.sectionIndex ~= 0 ) then
+			applyTimerColor(record, timerColor)
+		end
 		Auras:UpdateCooldownText(record, config)
 		Auras:UpdateStackText(record, config, size or config.size)
 	end
@@ -1973,13 +2116,13 @@ function Auras:ShowBossDebuffsPlaceholders(frame)
 
 			button.cooldown = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
 			button.cooldown:SetAllPoints(button)
-			button.cooldown:SetReverse(true)
+			button.cooldown:SetReverse(not ShadowUF.db.profile.auras.invertSwipe)
 			button.cooldown:SetDrawEdge(false)
 			button.cooldown:SetDrawSwipe(true)
 			button.cooldown:SetSwipeColor(0, 0, 0, ShadowUF.db.profile.auras.cooldownSwipeAlpha or 0.8)
 			button.cooldown:Hide()
 
-			button.stack = button:CreateFontString(nil, "OVERLAY")
+			button.stack = Auras:CreateTextLayer(button, button.cooldown):CreateFontString(nil, "OVERLAY")
 			ShadowUF:SetFontAndShadow(button.stack, "Interface\\AddOns\\ShadowedUnitFrames\\media\\fonts\\Myriad Condensed Web.ttf", 10, "OUTLINE", 0, 0, 0, 1.0, 0.50, -0.50)
 			button.stack:SetHeight(1)
 			button.stack:SetWidth(1)
@@ -2232,12 +2375,14 @@ local function showPandemicPreview(button)
 	if( not color ) then return end
 
 	if( not button.pandemic ) then
-		button.pandemic = Auras:CreatePandemicOverlay(button)
+		button.pandemic, button.pandemicPulse = Auras:CreatePandemicOverlay(button)
+		Auras:AddPandemicSwipeFade(button.pandemicPulse, button.cooldown)
 	end
 
 	applyBlizzardIconMask(button, button.pandemic, ShadowUF.db.profile.auras.borderType == "blizzard")
 	button.pandemic:SetColorTexture(color.r or 1, color.g or 1, color.b or 1, color.a or 0.35)
 	button.pandemic:Show()
+	button.pandemicPulse:Play()
 end
 
 local function scanConfigMode(parent, frame, type, config, displayConfig, filter)
@@ -2296,6 +2441,7 @@ local function scanConfigMode(parent, frame, type, config, displayConfig, filter
 				if( section.pandemic and i % 3 == 0 ) then
 					showPandemicPreview(button)
 				elseif( button.pandemic ) then
+					button.pandemicPulse:Stop()
 					button.pandemic:Hide()
 				end
 

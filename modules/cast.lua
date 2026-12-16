@@ -554,9 +554,9 @@ function Cast:UpdateCast(frame, unit, channelled, spell, displayName, icon, star
 		ShadowUF.Layout:SetBarVisibility(frame, "castBar", true)
 	end
 
-	-- Set casted spell
+	-- Blizzard's own bar shows this display text, object interactions such as chests send an empty one on purpose
 	if( ShadowUF.db.profile.units[frame.unitType].castBar.name.enabled ) then
-		cast.name:SetText(spell)
+		cast.name:SetText(displayName)
 		cast.name:SetAlpha(ShadowUF.db.profile.bars.alpha)
 		cast.name:Show()
 	end
