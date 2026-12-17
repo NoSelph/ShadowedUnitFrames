@@ -17,13 +17,19 @@ function Totems:SecureLockable()
 	return MAX_TOTEMS > 1
 end
 
+-- Totem slot shown by each bar, left to right
+local function slotPriorities(frame)
+	local stored = ShadowUF.isForever and ShadowUF.db.profile.units[frame.unitType].totemBar.slotOrder
+	return stored or (playerClass == "SHAMAN") and SHAMAN_TOTEM_PRIORITIES or STANDARD_TOTEM_PRIORITIES
+end
+
 function Totems:OnEnable(frame)
 	if( not frame.totemBar ) then
 		frame.totemBar = CreateFrame("Frame", nil, frame)
 		frame.totemBar.totems = {}
 		frame.totemBar.blocks = frame.totemBar.totems
 
-		local priorities = (playerClass == "SHAMAN") and SHAMAN_TOTEM_PRIORITIES or STANDARD_TOTEM_PRIORITIES
+		local priorities = slotPriorities(frame)
 
 		for id=1, MAX_TOTEMS do
 			local totem = ShadowUF.Units:CreateBar(frame.totemBar)
@@ -70,6 +76,14 @@ function Totems:OnLayoutApplied(frame)
 
 	local barWidth = (frame.totemBar:GetWidth() - (MAX_TOTEMS - 1)) / MAX_TOTEMS
 	local config = ShadowUF.db.profile.units[frame.unitType].totemBar
+
+	-- A dismiss button cannot take another slot in combat, a new order waits for a layout pass out of combat
+	if( ShadowUF.isForever and not InCombatLockdown() ) then
+		local priorities = slotPriorities(frame)
+		for index, totem in ipairs(frame.totemBar.totems) do
+			totem.id = priorities[index]
+		end
+	end
 
 	for _, totem in pairs(frame.totemBar.totems) do
 		totem:SetHeight(frame.totemBar:GetHeight())

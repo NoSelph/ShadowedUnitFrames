@@ -102,6 +102,54 @@ local function addLowTimeOptions(args, order, read, write, locked, hidden)
 	}
 end
 
+-- Nothing is stored until the player moves a totem, an empty profile follows Blizzard's order
+local function totemOrderGroup(order)
+	local function apply(unit)
+		local function reload() ShadowUF.Layout:Reload(unit) end
+		if( InCombatLockdown() ) then
+			ShadowUF:DeferUntilRegen("totemOrder" .. unit, reload, L["Unit changes will be applied after combat."])
+		else
+			reload()
+		end
+	end
+
+	local group = {
+		order = order,
+		type = "group",
+		inline = true,
+		name = L["Totem order from left to right"],
+		hidden = function(info) return info[2] ~= "player" end,
+		args = {},
+	}
+
+	for position = 1, MAX_TOTEMS do
+		group.args["position" .. position] = {
+			order = position,
+			type = "select",
+			name = string.format(L["Position %d"], position),
+			values = function()
+				return {[FIRE_TOTEM_SLOT] = L["Fire totem"], [EARTH_TOTEM_SLOT] = L["Earth totem"], [WATER_TOTEM_SLOT] = L["Water totem"], [AIR_TOTEM_SLOT] = L["Air totem"]}
+			end,
+			get = function(info)
+				return (ShadowUF.db.profile.units[info[2]].totemBar.slotOrder or SHAMAN_TOTEM_PRIORITIES)[position]
+			end,
+			set = function(info, slot)
+				local config = ShadowUF.db.profile.units[info[2]].totemBar
+				local slots = config.slotOrder or CopyTable(SHAMAN_TOTEM_PRIORITIES)
+				-- The position that held this slot takes the one given up here
+				for index, held in ipairs(slots) do
+					if( held == slot ) then slots[index] = slots[position] end
+				end
+				slots[position] = slot
+				config.slotOrder = slots
+				apply(info[2])
+			end,
+		}
+	end
+
+	return group
+end
+
 -- Shown by the color pickers when a profile has no stored value yet
 local dispelPaletteDefaults = {
 	Magic = {r = 0.2, g = 0.6, b = 1},
@@ -6554,7 +6602,8 @@ local function loadUnitOptions()
 									return L["Allows you to disable the totem by right clicking it.|n|nWarning: Inner bars for this unit will not resize in combat if you enable this."]
 								end,
 								arg = "totemBar.secure",
-							}
+							},
+							slotOrder = ShadowUF.isForever and playerClass == "SHAMAN" and totemOrderGroup(4) or nil,
 						},
 					},
 					emptyBar = {

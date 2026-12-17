@@ -96,6 +96,53 @@ function Layout:SetBarVisibility(frame, key, status)
 end
 
 
+local function reloadFrame(frame)
+	frame:SetVisibility()
+	Layout:Load(frame)
+	frame:FullUpdate()
+end
+
+-- Geometry on protected frames is blocked in combat, queue a replay at regen and tell the user once per combat
+local function deferLayout(frame, whole)
+	if( not layoutCombatWatcher ) then
+		layoutCombatWatcher = CreateFrame("Frame")
+		layoutCombatWatcher.pending = {}
+		layoutCombatWatcher:SetScript("OnEvent", function(watcher)
+			watcher:UnregisterEvent("PLAYER_REGEN_ENABLED")
+			watcher.announced = nil
+			local pending = watcher.pending
+			watcher.pending = {}
+			for pendingFrame, pendingWhole in pairs(pending) do
+				local unitConfig = pendingFrame.unitType and ShadowUF.db.profile.units[pendingFrame.unitType]
+				if( unitConfig and pendingWhole and pendingFrame.unitSUF ) then
+					reloadFrame(pendingFrame)
+				elseif( unitConfig ) then
+					Layout:SetupFrame(pendingFrame, unitConfig)
+				end
+			end
+		end)
+	end
+	layoutCombatWatcher.pending[frame] = layoutCombatWatcher.pending[frame] or whole or false
+	if( not layoutCombatWatcher:IsEventRegistered("PLAYER_REGEN_ENABLED") ) then
+		layoutCombatWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+	end
+	if( not layoutCombatWatcher.announced ) then
+		layoutCombatWatcher.announced = true
+		ShadowUF:Print(L["Frame changes are deferred while in combat and will apply afterwards."])
+	end
+end
+
+-- A bar holding secure buttons is protected, the client refuses to show, size or anchor it in combat
+local function hasProtectedBar(frame)
+	local config = ShadowUF.db.profile.units[frame.unitType]
+	for key, module in pairs(ShadowUF.modules) do
+		local widget = frame[key]
+		if( widget and ( module.moduleHasBar or config[key] and config[key].isBar ) and widget:IsProtected() ) then
+			return true
+		end
+	end
+end
+
 -- Frame changed somehow between when we first set it all up and now
 function Layout:Reload(unit)
 	updateBackdrop()
@@ -103,9 +150,11 @@ function Layout:Reload(unit)
 	-- Now update them
 	for frame in pairs(ShadowUF.Units.frameList) do
 		if( frame.unitSUF and ( not unit or frame.unitType == unit ) and not frame.isHeaderFrame ) then
-			frame:SetVisibility()
-			self:Load(frame)
-			frame:FullUpdate()
+			if( InCombatLockdown() and hasProtectedBar(frame) ) then
+				deferLayout(frame, true)
+			else
+				reloadFrame(frame)
+			end
 		end
 	end
 
@@ -343,32 +392,8 @@ function Layout:SetupFrame(frame, config)
 	frame:SetBackdropColor(backdrop.backgroundColor.r, backdrop.backgroundColor.g, backdrop.backgroundColor.b, backdrop.backgroundColor.a)
 	frame:SetBackdropBorderColor(backdrop.borderColor.r, backdrop.borderColor.g, backdrop.borderColor.b, backdrop.borderColor.a)
 
-	-- Geometry on protected frames is blocked in combat, queue a replay at regen and tell the user once per combat
 	if( InCombatLockdown() ) then
-		if( not layoutCombatWatcher ) then
-			layoutCombatWatcher = CreateFrame("Frame")
-			layoutCombatWatcher.pending = {}
-			layoutCombatWatcher:SetScript("OnEvent", function(watcher)
-				watcher:UnregisterEvent("PLAYER_REGEN_ENABLED")
-				watcher.announced = nil
-				local pending = watcher.pending
-				watcher.pending = {}
-				for pendingFrame in pairs(pending) do
-					local unitConfig = pendingFrame.unitType and ShadowUF.db.profile.units[pendingFrame.unitType]
-					if( unitConfig ) then
-						Layout:SetupFrame(pendingFrame, unitConfig)
-					end
-				end
-			end)
-		end
-		layoutCombatWatcher.pending[frame] = true
-		if( not layoutCombatWatcher:IsEventRegistered("PLAYER_REGEN_ENABLED") ) then
-			layoutCombatWatcher:RegisterEvent("PLAYER_REGEN_ENABLED")
-		end
-		if( not layoutCombatWatcher.announced ) then
-			layoutCombatWatcher.announced = true
-			ShadowUF:Print(L["Frame changes are deferred while in combat and will apply afterwards."])
-		end
+		deferLayout(frame)
 	end
 	if( not InCombatLockdown() ) then
 		frame:SetHeight(config.height)
