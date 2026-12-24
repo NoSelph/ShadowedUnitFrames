@@ -7324,6 +7324,185 @@ local function refuseListedSpell()
 	return L["This spell is already listed."]
 end
 
+-- Aura suggestions are the cooldown manager catalogs behind its Buffs and Group auras tabs
+-- An entry lists its aura in linkedSpellIDs when the cast or the talent is another spell, and on Forever that list carries every rank
+-- No spell ID sits in two suggestions, an entry sharing one with an earlier suggestion merges into it
+local SUGGESTION_CATEGORIES = {"TrackedBuff", "TrackedBar", "EquipSlotTracked", "SpecAgnosticTracked"}
+local showUnlearnedSuggestions = false
+
+-- The lists are built from the catalogs as they stand, a talent or spec change shows on the next build
+local function rebuildSuggestions()
+	Config.RebuildCustomFilters()
+	Config.RebuildIndicatorSuggestions()
+end
+
+local function setShowUnlearnedSuggestions(value)
+	showUnlearnedSuggestions = value
+	rebuildSuggestions()
+end
+
+local function addSuggestion(list, owner, base, spellIDs)
+	local target
+	for _, id in ipairs(spellIDs) do
+		target = target or owner[id]
+	end
+
+	for _, id in ipairs(spellIDs) do
+		if( not owner[id] and GetSpellName(id) ) then
+			if( not target ) then
+				target = {base = base, ids = {}}
+				list[#list + 1] = target
+			end
+			owner[id] = target
+			target.ids[#target.ids + 1] = id
+		end
+	end
+end
+
+-- spellID is the spell a suggestion shows as, its only aura or else the spell the manager files the auras under
+local function getAuraSuggestions()
+	local list, owner = {}, {}
+	for _, category in ipairs(SUGGESTION_CATEGORIES) do
+		for _, cooldownID in ipairs(C_CooldownViewer.GetCooldownViewerCategorySet(Enum.CooldownViewerCategory[category], showUnlearnedSuggestions)) do
+			local info = C_CooldownViewer.GetCooldownViewerCooldownInfo(cooldownID)
+			if( info ) then
+				local spellIDs = info.linkedSpellIDs
+				if( #spellIDs == 0 ) then
+					spellIDs = {}
+					if( info.overrideSpellID ) then spellIDs[#spellIDs + 1] = info.overrideSpellID end
+					if( info.spellID ) then spellIDs[#spellIDs + 1] = info.spellID end
+				end
+				addSuggestion(list, owner, info.overrideSpellID or info.spellID, spellIDs)
+			end
+		end
+	end
+
+	for _, item in ipairs(C_CooldownViewer.GetGroupBuffItems()) do
+		if( item.isKnown or showUnlearnedSuggestions ) then
+			addSuggestion(list, owner, item.displaySpellID, {item.spellID, item.displaySpellID})
+		end
+	end
+
+	local shown = {}
+	for _, suggestion in ipairs(list) do
+		local base = suggestion.base
+		local spellID = suggestion.ids[1]
+		if( #suggestion.ids > 1 and base and not shown[base] and GetSpellName(base) ) then spellID = base end
+		shown[spellID] = true
+		suggestion.spellID = spellID
+		suggestion.base = nil
+	end
+
+	table.sort(list, function(a, b)
+		local nameA, nameB = GetSpellName(a.spellID), GetSpellName(b.spellID)
+		if( nameA ~= nameB ) then return nameA < nameB end
+		return a.spellID < b.spellID
+	end)
+	return list
+end
+
+-- In a filter a suggestion with a single aura is a plain ID entry, any other one is kept whole in filter.sets under the spell it shows as
+local function isSuggestionListed(filter, suggestion)
+	local ids = suggestion.ids
+	if( #ids == 1 ) then return filter.spells[ids[1]] end
+
+	local set = filter.sets and filter.sets[suggestion.spellID]
+	if( not set ) then return false end
+	for _, id in ipairs(ids) do
+		if( not tContains(set, id) ) then return false end
+	end
+	return true
+end
+
+-- The manager links other auras to the same spell from one spec to the next, so a kept set only grows
+local function listSuggestion(filter, suggestion)
+	local ids = suggestion.ids
+	if( #ids == 1 ) then
+		filter.spells[ids[1]] = true
+		return
+	end
+
+	filter.sets = filter.sets or {}
+	local set = filter.sets[suggestion.spellID] or {}
+	filter.sets[suggestion.spellID] = set
+	for _, id in ipairs(ids) do
+		if( not tContains(set, id) ) then set[#set + 1] = id end
+	end
+end
+
+local function spellLineText(spellID, detail)
+	local text = string.format("|T%s:14:14:0:0|t %s", GetSpellTexture(spellID) or "Interface\\Icons\\Inv_misc_questionmark", GetSpellName(spellID) or L["Unknown"])
+	return detail and string.format("%s (%s)", text, detail) or text
+end
+
+local function spellIDList(ids)
+	if( #ids == 1 ) then return string.format(L["Spell ID %s"], ids[1]) end
+	return string.format(L["Spell IDs: %s"], table.concat(ids, ", "))
+end
+
+local function suggestionIcon(order, suggestion, func)
+	return {
+		order = order,
+		type = "execute",
+		width = 0.6,
+		dialogControl = "ShadowUF_SpellIcon",
+		image = GetSpellTexture(suggestion.spellID),
+		imageWidth = 32,
+		imageHeight = 32,
+		arg = {spellID = suggestion.spellID, detail = spellIDList(suggestion.ids)},
+		name = GetSpellName(suggestion.spellID),
+		func = func,
+	}
+end
+
+-- Fixed head of a suggestion block, the icons sit under the "spell" keys
+local function suggestionArgs(help)
+	return {
+		unlearned = {
+			order = 0,
+			type = "toggle",
+			width = "full",
+			name = L["Show unlearned spells"],
+			get = function() return showUnlearnedSuggestions end,
+			set = function(info, value) setShowUnlearnedSuggestions(value) end,
+		},
+		topRule = {order = 0.25, type = "header", name = ""},
+		help = {order = 0.5, type = "description", fontSize = "medium", name = help},
+		bottomRule = {order = 0.75, type = "header", name = ""},
+	}
+end
+
+local function showSpellTooltip(frame, spell)
+	GameTooltip:SetOwner(frame, "ANCHOR_CURSOR_RIGHT")
+	GameTooltip:SetSpellByID(spell.spellID)
+	if( spell.detail ) then
+		GameTooltip:AddLine(spell.detail, 1, 1, 1, true)
+	end
+	GameTooltip:Show()
+end
+
+-- Wraps a stock AceGUI widget to show a spell tooltip on hover, AceConfigDialog hands the option's arg (spell ID, optional extra line) through SetCustomData
+local function registerSpellWidget(widgetType, baseType)
+	AceGUI:RegisterWidgetType(widgetType, function()
+		local widget = AceGUI:Create(baseType)
+		widget.type = widgetType
+		widget.SetCustomData = function(self, data) self.spell = data end
+
+		local onAcquire = widget.OnAcquire
+		widget.OnAcquire = function(self)
+			onAcquire(self)
+			self.spell = nil
+		end
+
+		-- The stock scripts only relay to AceConfigDialog, whose own tooltip would repeat the label
+		widget.frame:SetScript("OnEnter", function(frame)
+			if( widget.spell ) then showSpellTooltip(frame, widget.spell) end
+		end)
+		widget.frame:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		return widget
+	end, 1)
+end
+
 -- EditBox that also accepts a spell dragged from the spellbook
 local spellEditBoxRegistered
 local function registerSpellEditBox()
@@ -7331,6 +7510,9 @@ local function registerSpellEditBox()
 	spellEditBoxRegistered = true
 
 	AceGUI = AceGUI or LibStub("AceGUI-3.0")
+	registerSpellWidget("ShadowUF_SpellLabel", "InteractiveLabel")
+	registerSpellWidget("ShadowUF_SpellIcon", "Icon")
+
 	local function Constructor()
 		local widget = AceGUI:Create("EditBox")
 		widget.type = "ShadowUF_SpellEditBox"
@@ -7608,7 +7790,10 @@ local function loadCustomFilterOptions()
 		end
 	end
 
-	local function createFilterGroup(name)
+	local LINE_ORDER = {name = 1, set = 2, id = 3}
+	local LINE_LIST = {name = "ranks", set = "sets"}
+
+	local function createFilterGroup(name, suggestions)
 		local function getFilter()
 			return ShadowUF.db.profile.customFilters[name]
 		end
@@ -7729,6 +7914,13 @@ local function loadCustomFilterOptions()
 					name = L["Auras"],
 					args = {},
 				},
+				suggestions = {
+					order = 1.5,
+					type = "group",
+					inline = true,
+					name = L["Suggestions"],
+					args = suggestionArgs(L["Auras of your character: click an icon to add it to the filter."]),
+				},
 				deleteGroup = {
 					order = 2,
 					type = "group",
@@ -7758,18 +7950,22 @@ local function loadCustomFilterOptions()
 			},
 		}
 
+		local listed = getFilter()
 		local sorted = {}
-		for spellID in pairs(getFilter().spells) do
-			sorted[#sorted + 1] = {spellID = spellID}
+		for spellID in pairs(listed.spells) do
+			sorted[#sorted + 1] = {spellID = spellID, kind = "id"}
 		end
 		if( ShadowUF.isForever ) then
-			for spellID in pairs(getFilter().ranks or {}) do
-				sorted[#sorted + 1] = {spellID = spellID, byName = true}
+			for spellID in pairs(listed.ranks or {}) do
+				sorted[#sorted + 1] = {spellID = spellID, kind = "name"}
 			end
+		end
+		for spellID, ids in pairs(listed.sets or {}) do
+			sorted[#sorted + 1] = {spellID = spellID, kind = "set", ids = ids}
 		end
 		table.sort(sorted, function(a, b)
 			if( a.spellID ~= b.spellID ) then return a.spellID < b.spellID end
-			return a.byName and not b.byName or false
+			return LINE_ORDER[a.kind] < LINE_ORDER[b.kind]
 		end)
 
 		if( #sorted == 0 ) then
@@ -7780,17 +7976,17 @@ local function loadCustomFilterOptions()
 			}
 		else
 			for i, line in ipairs(sorted) do
-				local spellID, byName = line.spellID, line.byName
+				local spellID, kind, ids = line.spellID, line.kind, line.ids
 				group.args.spells.args["spell" .. i] = {
 					order = i,
 					type = "description",
 					width = "double",
 					fontSize = "medium",
+					dialogControl = "ShadowUF_SpellLabel",
+					arg = {spellID = spellID, detail = ids and spellIDList(ids)},
 					name = function()
-						local spellName = GetSpellName(spellID)
-						local icon = GetSpellTexture(spellID)
-						local detail = byName and L["Every rank you know"] or string.format("#%d", spellID)
-						return string.format("|T%s:14:14:0:0|t %s (%s)", icon or "Interface\\Icons\\Inv_misc_questionmark", spellName or L["Unknown"], detail)
+						local detail = kind == "name" and L["Every rank you know"] or kind == "set" and string.format(L["%d spell IDs"], #ids) or string.format("#%d", spellID)
+						return spellLineText(spellID, detail)
 					end,
 				}
 				group.args.spells.args["remove" .. i] = {
@@ -7800,17 +7996,34 @@ local function loadCustomFilterOptions()
 					func = function()
 						local filter = getFilter()
 						if( filter ) then
-							if( not byName ) then
+							if( kind == "id" ) then
 								filter.spells[spellID] = nil
-							elseif( filter.ranks ) then
-								filter.ranks[spellID] = nil
-								if( not next(filter.ranks) ) then filter.ranks = nil end
+							elseif( filter[LINE_LIST[kind]] ) then
+								local list = filter[LINE_LIST[kind]]
+								list[spellID] = nil
+								if( not next(list) ) then filter[LINE_LIST[kind]] = nil end
 							end
 							rebuildCustomFilters()
 							reloadUnitAuras()
 						end
 					end,
 				}
+			end
+		end
+
+		local index = 0
+		for _, suggestion in ipairs(suggestions) do
+			if( not isSuggestionListed(listed, suggestion) ) then
+				index = index + 1
+				group.args.suggestions.args["spell" .. index] = suggestionIcon(index, suggestion, function()
+					local filter = getFilter()
+					if( filter ) then
+						listSuggestion(filter, suggestion)
+						printSpellAdded(suggestion.spellID, #suggestion.ids > 1)
+						rebuildCustomFilters()
+						reloadUnitAuras()
+					end
+				end)
 			end
 		end
 
@@ -7822,8 +8035,9 @@ local function loadCustomFilterOptions()
 		for key in pairs(args) do
 			if( key:find("^f_") ) then args[key] = nil end
 		end
+		local suggestions = getAuraSuggestions()
 		for name in pairs(ShadowUF.db.profile.customFilters) do
-			args["f_" .. name] = createFilterGroup(name)
+			args["f_" .. name] = createFilterGroup(name, suggestions)
 		end
 
 		-- Lists are also assignable per zone, keep that tab in sync
@@ -8699,9 +8913,14 @@ local function loadAuraIndicatorsOptions()
 	-- Mirrors refreshRankAliases, an entry added by ID or whose spell is not in the spellbook only matches its own ID
 	local function coversKnownRanks(aura)
 		if( not ShadowUF.isForever ) then return false end
-		local spellID, singleRank = Indicators.GetAuraKeySpellID(aura)
-		if( singleRank ) then return false end
+		local spellID, singleRank, isSet = Indicators.GetAuraKeySpellID(aura)
+		if( singleRank or isSet ) then return false end
 		return ShadowUF.modules.auras:GetSpellbookRanks(spellID and GetSpellName(spellID) or aura) ~= nil
+	end
+
+	local function linkedSpells(aura)
+		local _, _, isSet = Indicators.GetAuraKeySpellID(aura)
+		return isSet and Indicators.auraConfig[aura].spells or nil
 	end
 
 	-- An entry made from a name sits under the plain ID of any rank of its spell, one made from an ID under its rank key
@@ -8717,10 +8936,12 @@ local function loadAuraIndicatorsOptions()
 
 		local spellName = GetSpellName(spellID)
 		for key in pairs(auras) do
-			local id, singleRank = Indicators.GetAuraKeySpellID(key)
-			if( id and not singleRank and GetSpellName(id) == spellName ) then return key end
+			local id, singleRank, isSet = Indicators.GetAuraKeySpellID(key)
+			if( id and not singleRank and not isSet and GetSpellName(id) == spellName ) then return key end
 		end
 	end
+
+	local rebuildIndicatorSuggestions
 
 	local auraConfigTable = {
 		order = 0,
@@ -8734,9 +8955,13 @@ local function loadAuraIndicatorsOptions()
 			local spellID = Indicators.GetAuraKeySpellID(aura)
 			if( not spellID ) then return aura end
 			local name = GetSpellName(spellID) or "Unknown"
+			local linked = linkedSpells(aura)
+			if( linked ) then return string.format("%s (%s)", name, string.format(L["%d spell IDs"], #linked)) end
 			return coversKnownRanks(aura) and name or string.format("%s (#%i)", name, spellID)
 		end,
 		desc = function(info)
+			local linked = linkedSpells(auraMap[info[#(info)]])
+			if( linked ) then return spellIDList(linked) end
 			if( not ShadowUF.isForever ) then return end
 			return coversKnownRanks(auraMap[info[#(info)]]) and L["Every rank you know"] or L["This rank only"]
 		end,
@@ -8907,6 +9132,7 @@ local function loadAuraIndicatorsOptions()
 						end
 					end
 
+					rebuildIndicatorSuggestions()
 					ShadowUF.Layout:Reload()
 				end,
 			},
@@ -9311,18 +9537,26 @@ local function loadAuraIndicatorsOptions()
 
 	local widthReset
 
-	-- Shared by the whitelist dropdown and the free spell input
-	local function addIndicatorAura(spellID, group)
+	-- Shared by the whitelist dropdown, the free spell input and the suggestions
+	-- linked holds the auras of a set entry, one already there keeps its settings and only gains the spells it misses
+	local function addIndicatorAura(spellID, group, linked)
 		local whitelistInfo = Indicators.whitelistedSpells[tonumber(spellID)]
 		group = group or (whitelistInfo and whitelistInfo.group) or L["Miscellaneous"]
 
 		if( not ShadowUF.db.profile.auraIndicators.auras[spellID] ) then
-			Indicators.auraConfig[spellID] = {indicator = "", group = group, iconTexture = GetSpellTexture(Indicators.GetAuraKeySpellID(spellID)), priority = 0, r = 0, g = 0, b = 0}
+			Indicators.auraConfig[spellID] = {indicator = "", group = group, iconTexture = GetSpellTexture(Indicators.GetAuraKeySpellID(spellID)), priority = 0, r = 0, g = 0, b = 0, spells = linked}
 			writeAuraTable(spellID)
 
 			auraID = auraID + 1
 			auraMap[tostring(auraID)] = spellID
 			auraGroupTable.args[tostring(auraID)] = auraConfigTable
+		elseif( linked ) then
+			local config = Indicators.auraConfig[spellID]
+			group = config.group
+			for _, id in ipairs(linked) do
+				if( not tContains(config.spells, id) ) then table.insert(config.spells, id) end
+			end
+			writeAuraTable(spellID)
 		end
 
 		-- Check if the group exists
@@ -9349,6 +9583,58 @@ local function loadAuraIndicatorsOptions()
 
 		ShadowUF.Layout:Reload()
 	end
+
+	-- A suggestion with a single aura is the entry typing its ID gives
+	local function suggestionKey(suggestion)
+		local ids = suggestion.ids
+		if( #ids > 1 ) then return "set:" .. suggestion.spellID end
+		return ShadowUF.isForever and "rank:" .. ids[1] or tostring(ids[1])
+	end
+
+	local function isSuggestionTracked(suggestion)
+		local ids = suggestion.ids
+		if( #ids == 1 ) then
+			if( ShadowUF.isForever ) then return findIndicatorEntry(ids[1], false) end
+			return ShadowUF.db.profile.auraIndicators.auras[tostring(ids[1])]
+		end
+
+		local key = suggestionKey(suggestion)
+		if( not ShadowUF.db.profile.auraIndicators.auras[key] ) then return false end
+		for _, id in ipairs(ids) do
+			if( not tContains(Indicators.auraConfig[key].spells, id) ) then return false end
+		end
+		return true
+	end
+
+	-- The fixed list files its spells under English class names that the group labels translate, a suggestion joins the group of the player's class
+	local function playerClassGroup()
+		local token = select(2, UnitClass("player"))
+		for _, info in pairs(Indicators.whitelistedSpells) do
+			if( string.upper((string.gsub(info.group, " ", ""))) == token ) then return info.group end
+		end
+		return string.sub(token, 1, 1) .. string.lower(string.sub(token, 2))
+	end
+
+	rebuildIndicatorSuggestions = function()
+		local args = options.args.auraIndicators.args.auras.args.add.args.suggestions.args
+		for key in pairs(args) do
+			if( string.sub(key, 1, 5) == "spell" ) then args[key] = nil end
+		end
+
+		local index = 0
+		for _, suggestion in ipairs(getAuraSuggestions()) do
+			if( not isSuggestionTracked(suggestion) ) then
+				index = index + 1
+				args["spell" .. index] = suggestionIcon(index, suggestion, function()
+					local linked = #suggestion.ids > 1 and suggestion.ids or nil
+					addIndicatorAura(suggestionKey(suggestion), playerClassGroup(), linked)
+					printSpellAdded(suggestion.spellID, linked ~= nil)
+					rebuildIndicatorSuggestions()
+				end)
+			end
+		end
+	end
+	Config.RebuildIndicatorSuggestions = rebuildIndicatorSuggestions
 
 	-- Actual tab view thing
 	options.args.auraIndicators = {
@@ -9548,7 +9834,15 @@ local function loadAuraIndicatorsOptions()
 									addAura.customText = nil
 									addAura.group = nil
 									addAura.customGroup = nil
+									rebuildIndicatorSuggestions()
 								end,
+							},
+							suggestions = {
+								order = 2,
+								type = "group",
+								inline = true,
+								name = L["Suggestions"],
+								args = suggestionArgs(L["Auras of your character: click an icon to add it."]),
 							},
 						},
 					},
@@ -9753,10 +10047,15 @@ local function loadAuraIndicatorsOptions()
 			local icon = GetSpellTexture(aura)
 			if( not name ) then return name end
 
+			local linked = linkedSpells(auraMap[info[#(info)]])
+			if( linked ) then name = string.format("%s (%s)", name, string.format(L["%d spell IDs"], #linked)) end
 			return "|T" .. icon .. ":18:18:0:0|t " .. (singleRank and string.format("%s (#%d)", name, aura) or name)
 		end,
 		desc = function(info)
 			local aura = auraMap[info[#(info)]]
+			local linked = linkedSpells(aura)
+			if( linked ) then return spellIDList(linked) end
+
 			local spellID = Indicators.GetAuraKeySpellID(aura)
 			if( spellID ) then
 				return string.format(L["Spell ID %s"], spellID)
@@ -9884,10 +10183,12 @@ local function loadAuraIndicatorsOptions()
 	end
 
 	buildAuraTrees()
+	rebuildIndicatorSuggestions()
 
 	Config.RebuildAuraIndicators = function()
 		clearAuraTrees()
 		buildAuraTrees()
+		rebuildIndicatorSuggestions()
 	end
 
 	-- Automatically unlock the advanced text configuration for raid frames, regardless of advanced being enabled
@@ -10027,6 +10328,8 @@ function Config:Open()
 		AceRegistry:RegisterOptionsTable("ShadowedUF", options, true)
 		AceDialog:SetDefaultSize("ShadowedUF", 895, 570)
 		registered = true
+	else
+		rebuildSuggestions()
 	end
 
 	AceDialog:Open("ShadowedUF")

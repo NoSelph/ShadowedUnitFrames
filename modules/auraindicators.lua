@@ -153,29 +153,50 @@ local playerUnits = {player = true, vehicle = true, pet = true}
 -- On Forever the options key an entry added by ID as rank:ID, it only matches that spell ID and can sit next to the entry made from the spell's name
 -- An entry keyed by a plain ID stands for every rank the spellbook lists under its name (Auras:GetSpellbookRanks)
 -- That set feeds the slot filters and aliases each rank back to the configured key
+-- A cooldown manager suggestion with several auras is keyed set:ID on both clients, its config lists them in spells and any of them matches
 local rankAlias = {}
 local rankSets = {}
+local setAlias = {}
+local setQueries = {}
 
 local function auraKeySpellID(key)
-	local rank = type(key) == "string" and string.match(key, "^rank:(%d+)$")
-	if( rank ) then return tonumber(rank), true end
-	return tonumber(key), false
+	local kind, id = string.match(tostring(key), "^(%a+):(%d+)$")
+	if( kind == "rank" ) then return tonumber(id), true, false end
+	if( kind == "set" ) then return tonumber(id), false, true end
+	return tonumber(key), false, false
 end
 Indicators.GetAuraKeySpellID = auraKeySpellID
 
 local function refreshRankAliases()
 	wipe(rankAlias)
 	wipe(rankSets)
-	if( not ShadowUF.isForever ) then return end
+	wipe(setAlias)
+	wipe(setQueries)
 
 	local auras = ShadowUF.modules.auras
 	for key in pairs(ShadowUF.db.profile.auraIndicators.auras) do
-		local spellID, singleRank = auraKeySpellID(key)
-		local ranks = not singleRank and auras:GetSpellbookRanks(spellID and C_Spell.GetSpellName(spellID) or key)
-		if( ranks ) then
-			rankSets[key] = ranks
-			for id in pairs(ranks) do
-				rankAlias[tostring(id)] = key
+		local spellID, singleRank, isSet = auraKeySpellID(key)
+		if( isSet ) then
+			local ids = {}
+			for _, id in ipairs(Indicators.auraConfig[key].spells) do
+				ids[id] = true
+				setAlias[id] = setAlias[id] or {}
+				table.insert(setAlias[id], key)
+
+				-- Only the never secret auras of a set are worth a point query
+				if( C_Secrets.GetSpellAuraSecrecy(id) == Enum.SecrecyLevel.NeverSecret ) then
+					setQueries[key] = setQueries[key] or {}
+					table.insert(setQueries[key], id)
+				end
+			end
+			rankSets[key] = ids
+		elseif( ShadowUF.isForever and not singleRank ) then
+			local ranks = auras:GetSpellbookRanks(spellID and C_Spell.GetSpellName(spellID) or key)
+			if( ranks ) then
+				rankSets[key] = ranks
+				for id in pairs(ranks) do
+					rankAlias[tostring(id)] = key
+				end
 			end
 		end
 	end
@@ -433,6 +454,13 @@ local function checkSpecificAura(frame, type, name, texture, count, auraType, du
 		applied = applySpecificAura(frame, rankKey, type, name, texture, count, auraType, duration, endTime, caster, spellID, auraInstanceID) or applied
 	end
 
+	local setKeys = setAlias[spellID]
+	if( setKeys ) then
+		for _, setKey in ipairs(setKeys) do
+			applied = applySpecificAura(frame, setKey, type, name, texture, count, auraType, duration, endTime, caster, spellID, auraInstanceID) or applied
+		end
+	end
+
 	return applied
 end
 
@@ -443,7 +471,7 @@ local function aurasAreSecret()
 	return auras and auras.AurasAreSecret and auras.AurasAreSecret() or false
 end
 
--- Both processors run under their caller's pcall, a secret aura errors on the auraData.name test and gets skipped while whitelisted spells pass through
+-- The slot scan and the lookup by name run their processor under a pcall, a secret aura errors on the auraData.name test and gets skipped while whitelisted spells pass through
 -- a skipped aura also stays out of auraList, the missing-aura pass depends on that
 local function processConfiguredAura(frame, auraData)
 	if( auraData.name ) then
@@ -513,19 +541,30 @@ local function canReachIndicator(db, key)
 	return indicatorConfig and (indicatorConfig.friendly or indicatorConfig.hostile)
 end
 
+-- A lookup by spell ID answers with plain fields or not at all
+local function querySpellID(frame, spellID)
+	local auraData = C_UnitAuras.GetUnitAuraBySpellID(frame.unitSUF, spellID)
+	if( auraData ) then processConfiguredAura(frame, auraData) end
+end
+
 local function queryConfiguredAura(frame, key)
-	local spellID, singleRank = auraKeySpellID(key)
-	local auraData
-	if( spellID and (singleRank or not ShadowUF.isForever) ) then
-		auraData = C_UnitAuras.GetUnitAuraBySpellID(frame.unitSUF, spellID)
+	local spellID, singleRank, isSet = auraKeySpellID(key)
+	if( isSet ) then
+		local queries = setQueries[key]
+		if( queries ) then
+			for _, id in ipairs(queries) do
+				querySpellID(frame, id)
+			end
+		end
+	elseif( spellID and (singleRank or not ShadowUF.isForever) ) then
+		querySpellID(frame, spellID)
 	else
 		local name = spellID and C_Spell.GetSpellName(spellID) or key
-		auraData = C_UnitAuras.GetAuraDataBySpellName(frame.unitSUF, name, "HELPFUL") or C_UnitAuras.GetAuraDataBySpellName(frame.unitSUF, name, "HARMFUL")
-	end
-
-	if( auraData ) then
-		-- Whitelisted spells return real data, pcall covers stray secrets
-		pcall(processConfiguredAura, frame, auraData)
+		local auraData = C_UnitAuras.GetAuraDataBySpellName(frame.unitSUF, name, "HELPFUL") or C_UnitAuras.GetAuraDataBySpellName(frame.unitSUF, name, "HARMFUL")
+		if( auraData ) then
+			-- Whitelisted spells return real data, pcall covers stray secrets
+			pcall(processConfiguredAura, frame, auraData)
+		end
 	end
 end
 
@@ -800,10 +839,11 @@ function Indicators:BuildIndicatorSlots(frame)
 	local descriptors = {}
 	if( tracked ) then
 		for auraKey, auraConfig in pairs(tracked) do
-			local spellID, singleRank = auraKeySpellID(auraKey)
-			local slotName = singleRank and "rank" or "spell"
+			local spellID, singleRank, isSet = auraKeySpellID(auraKey)
+			local slotName = singleRank and "rank" or isSet and "set" or "spell"
 			local indicatorConfig = ShadowUF.db.profile.auraIndicators.indicators[auraConfig.indicator]
-			local candidateFilters = { includeSpellIDs = { [spellID] = true } }
+			-- A set entry is keyed by the spell it shows as, which is not always one of its auras
+			local candidateFilters = { includeSpellIDs = isSet and {} or { [spellID] = true } }
 			for id in pairs(rankSets[auraKey] or {}) do candidateFilters.includeSpellIDs[id] = true end
 			-- Self-cast scoping rides the PLAYER token, the isFromPlayerOrPlayerPet candidate only discriminates non-secret auras (legacy OOC path compares the caster itself)
 			local playerToken = auraConfig.player and "|PLAYER" or ""

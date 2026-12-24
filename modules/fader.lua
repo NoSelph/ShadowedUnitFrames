@@ -17,9 +17,7 @@ local function setCurve(curve, low, full)
 end
 
 local function healthValue(frame, curve, fallback)
-	local ok, value = pcall(UnitHealthPercent, frame.unitSUF, true, curve)
-	if( ok and value ) then return value end
-	return fallback
+	return UnitHealthPercent(frame.unitSUF, true, curve) or fallback
 end
 
 -- With the health curves on, the idle fade lives in each curve's full-health point sliding toward the inactive alpha while the wounded point stays put, so a wounded unit never fades and a full one fades on schedule

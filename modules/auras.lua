@@ -884,18 +884,31 @@ function Auras:GetSpellbookRanks(name)
 end
 
 -- custom.ranks lists the entries of a filter made from a spell name, each kept under the ID of one rank of its spell
--- custom.spells lists the entries made from an ID, both lists are independent
+-- custom.spells lists the entries made from an ID
+-- custom.sets lists the entries made from a cooldown manager suggestion, each holding the spell IDs the game links to its spell
+-- The three lists are independent
 local function filterSpells(custom)
 	local spells = custom.spells
-	if( not ShadowUF.isForever or not custom.ranks ) then return spells end
+	local ranks = ShadowUF.isForever and custom.ranks
+	if( not ranks and not custom.sets ) then return spells end
 
 	local expanded = CopyTable(spells)
-	for spellID in pairs(custom.ranks) do
-		expanded[spellID] = true
+	if( ranks ) then
+		for spellID in pairs(ranks) do
+			expanded[spellID] = true
 
-		local ranks = Auras:GetSpellbookRanks(C_Spell.GetSpellName(spellID))
-		if( ranks ) then
-			for id in pairs(ranks) do
+			local known = Auras:GetSpellbookRanks(C_Spell.GetSpellName(spellID))
+			if( known ) then
+				for id in pairs(known) do
+					expanded[id] = true
+				end
+			end
+		end
+	end
+
+	if( custom.sets ) then
+		for _, ids in pairs(custom.sets) do
+			for _, id in ipairs(ids) do
 				expanded[id] = true
 			end
 		end
@@ -1447,7 +1460,7 @@ local function configureGroupContainer(frame, group, config, extraSections)
 			if( record.dispelIcon ) then record.dispelIcon:SetSize(size * 0.5, size * 0.5) end
 		end
 
-		pcall(record.button.SetMouseMotionEnabled, record.button, motionEnabled)
+		record.button:SetMouseMotionEnabled(motionEnabled)
 		record.button:SetHideTooltipInCombat(hideAuraTooltips)
 		-- Clearing the tint leaves its last color on the text, the default one is put back right after
 		if( record.sectionIndex ~= 0 ) then

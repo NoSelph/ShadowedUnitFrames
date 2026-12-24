@@ -30,8 +30,8 @@ local function getGradientColor(unit)
 
 	-- UnitHealthPercent evaluates the curve natively, the one route that colors by a possibly secret health fraction
 	if UnitHealthPercent and Health._gradientCurve then
-		local ok, color = pcall(UnitHealthPercent, unit, true, Health._gradientCurve)
-		if ok and type(color) == "table" and color.GetRGB then
+		local color = UnitHealthPercent(unit, true, Health._gradientCurve)
+		if type(color) == "table" and color.GetRGB then
 			return color:GetRGB()
 		end
 	end
