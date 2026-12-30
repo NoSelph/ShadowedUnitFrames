@@ -27,6 +27,8 @@ end
 function Portrait:OnEnable(frame)
 	frame:RegisterUnitEvent("UNIT_PORTRAIT_UPDATE", self, "UpdateFunc")
 	frame:RegisterUnitEvent("UNIT_MODEL_CHANGED", self, "Update")
+	frame:RegisterNormalEvent("UI_SCALE_CHANGED", self, "DisplayChanged")
+	frame:RegisterNormalEvent("DISPLAY_SIZE_CHANGED", self, "DisplayChanged")
 
 	frame:RegisterUpdateFunc(self, "UpdateFunc")
 end
@@ -79,6 +81,18 @@ function Portrait:OnLayoutWidgets(frame)
 		applyCover(frame, frame.portrait)
 	elseif( type == "3D" ) then
 		applyCover(frame, frame.portraitModel.fallbackTexture)
+	end
+end
+
+-- Model cameras and 2D portrait renders are made for the display they were set on, a hidden frame redraws its portrait when it shows
+function Portrait:DisplayChanged(frame)
+	if( not frame:IsVisible() ) then return end
+
+	local model = frame.portraitModel
+	if( frame.portrait == model and not model.fallbackTexture:IsShown() ) then
+		model:RefreshCamera()
+	else
+		self:Update(frame)
 	end
 end
 

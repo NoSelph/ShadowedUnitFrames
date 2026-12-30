@@ -243,32 +243,56 @@ function Indicators:UpdateDispel(frame)
 	if( ok ) then container:UpdateAllAuras() end
 end
 
--- roleIconTexture is an empty string while the icon is hidden, which the setter may reject, so alpha alone carries the (possibly secret) visibility
--- A crop left by the legacy sheet stays in force under an atlas, so the coordinates go back to full before the atlas lands
-local function applyRoleIcon(texture, info, useAtlas)
-	texture:SetTexCoord(0, 1, 0, 1)
-	if( useAtlas ) then
-		pcall(texture.SetAtlas, texture, info.roleIconTexture, false)
-	else
-		pcall(texture.SetTexture, texture, info.roleIconTexture)
+-- Blizzard's update delegates set texture, visibility and size from their side, the one place a role or a spec that reads secret can still reach a texture
+-- A crop left by the legacy sheet stays in force under an atlas, so the coordinates go back to full before the delegate runs
+-- This one narrows a hidden icon to 1 wide, the configured width goes back on for the paths that draw without it
+local function updateRoleIcon(frame, key, update, unit, options)
+	local texture = frame.indicators[key]
+	local elements = texture.roleElements
+	if( not elements ) then
+		elements = { roleIcon = texture, optionTable = options }
+		texture.roleElements = elements
 	end
-	texture:Show()
-	texture:SetAlphaFromBoolean(info.showRoleIcon)
+	elements.unit = unit
+
+	texture:SetTexCoord(0, 1, 0, 1)
+	texture:SetAlpha(1)
+	update(elements)
+	texture:SetWidth(ShadowUF.db.profile.units[frame.unitType].indicators[key].size)
+end
+
+-- An arena opponent's role comes from its spec, that delegate forces the icon to 12 by 12
+local function updateArenaRoleIcon(frame, update)
+	local texture = frame.indicators.lfdRole
+	local elements = texture.roleElements
+	if( not elements ) then
+		elements = { roleIcon = texture }
+		texture.roleElements = elements
+	end
+
+	texture:SetTexCoord(0, 1, 0, 1)
+	texture:SetAlpha(1)
+	update(elements, frame.unitID, ROLE_ATLASES)
+
+	local size = ShadowUF.db.profile.units[frame.unitType].indicators.lfdRole.size
+	texture:SetSize(size, size)
 end
 
 function Indicators:UpdateArenaSpec(frame)
 	if( not frame.indicators.arenaSpec or not frame.indicators.arenaSpec.enabled ) then return end
 
-	local getInfo = unitFrameUtil(frame, "GetArenaOpponentSpecDisplayInfo")
-	if( getInfo ) then
-		local ok, info = pcall(getInfo, frame.unitID)
-		if( ok and info ) then
-			pcall(frame.indicators.arenaSpec.SetTexture, frame.indicators.arenaSpec, info.specIcon)
-			frame.indicators.arenaSpec:Show()
-			frame.indicators.arenaSpec:SetAlphaFromBoolean(info.hasSpec)
-		else
-			frame.indicators.arenaSpec:Hide()
+	local update = unitFrameUtil(frame, "UpdateArenaOpponentSpecDisplay")
+	if( update ) then
+		local texture = frame.indicators.arenaSpec
+		local elements = texture.specElements
+		if( not elements ) then
+			elements = { specPortrait = texture }
+			texture.specElements = elements
 		end
+
+		texture:SetAlpha(1)
+		texture:Show()
+		update(elements, frame.unitID)
 		return
 	end
 
@@ -388,18 +412,16 @@ function Indicators:UpdateLFDRole(frame, event)
 	local tex = frame.indicators.lfdRole
 	local role
 	if( frame.unitType ~= "arena" ) then
-		local getInfo = unitFrameUtil(frame, "GetUnitRoleIconDisplayInfo")
-		if( getInfo ) then
-			local ok, info = pcall(getInfo, frame.unitOwner, ROLE_ICON_OPTIONS)
-			if( ok and info ) then applyRoleIcon(tex, info, true) else tex:Hide() end
+		local update = unitFrameUtil(frame, "UpdateUnitFrameRoleIcon")
+		if( update ) then
+			updateRoleIcon(frame, "lfdRole", update, frame.unitOwner, ROLE_ICON_OPTIONS)
 			return
 		end
 		role = secretToNil(UnitGroupRolesAssigned(frame.unitOwner))
 	else
-		local getInfo = unitFrameUtil(frame, "GetArenaOpponentSpecDisplayInfo")
-		if( getInfo ) then
-			local ok, info = pcall(getInfo, frame.unitID, ROLE_ATLASES)
-			if( ok and info ) then applyRoleIcon(tex, info, true) else tex:Hide() end
+		local update = unitFrameUtil(frame, "UpdateArenaOpponentSpecDisplay")
+		if( update ) then
+			updateArenaRoleIcon(frame, update)
 			return
 		end
 		local specID = GetArenaOpponentSpec(frame.unitID)
@@ -425,10 +447,9 @@ end
 function Indicators:UpdateRole(frame, event)
 	if( not frame.indicators.role or not frame.indicators.role.enabled ) then return end
 
-	local getInfo = unitFrameUtil(frame, "GetUnitRoleIconDisplayInfo")
-	if( getInfo ) then
-		local ok, info = pcall(getInfo, frame.unitSUF, RAID_ROLE_OPTIONS)
-		if( ok and info ) then applyRoleIcon(frame.indicators.role, info, false) else frame.indicators.role:Hide() end
+	local update = unitFrameUtil(frame, "UpdateUnitFrameRoleIcon")
+	if( update ) then
+		updateRoleIcon(frame, "role", update, frame.unitSUF, RAID_ROLE_OPTIONS)
 		return
 	end
 

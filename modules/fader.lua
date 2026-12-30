@@ -2,22 +2,28 @@ local Fader = {}
 local powerDepletes = {[Enum.PowerType.Mana] = true, [Enum.PowerType.Energy] = true, [Enum.PowerType.Focus] = true}
 ShadowUF:RegisterModule(Fader, "fader", ShadowUF.L["Combat fader"])
 
-local canCurve = C_CurveUtil and C_CurveUtil.CreateCurve and C_CurveUtil.EvaluateColorValueFromBoolean and UnitHealthPercent and true or false
+local canCurve = C_CurveUtil and C_CurveUtil.CreateColorCurve and C_CurveUtil.EvaluateColorValueFromBoolean and UnitHealthPercent and true or false
+
+-- The fade value rides the alpha channel of a color curve, SetAlpha takes a secret color component and refuses a secret number out of a plain curve
+local point = CreateColor(1, 1, 1, 1)
 
 local function newCurve()
-	local curve = C_CurveUtil.CreateCurve()
+	local curve = C_CurveUtil.CreateColorCurve()
 	curve:SetType(Enum.LuaCurveType.Step)
 	return curve
 end
 
 local function setCurve(curve, low, full)
 	curve:ClearPoints()
-	curve:AddPoint(0, low)
-	curve:AddPoint(1, full)
+	point:SetRGBA(1, 1, 1, low)
+	curve:AddPoint(0, point)
+	point:SetRGBA(1, 1, 1, full)
+	curve:AddPoint(1, point)
 end
 
 local function healthValue(frame, curve, fallback)
-	return UnitHealthPercent(frame.unitSUF, true, curve) or fallback
+	local color = UnitHealthPercent(frame.unitSUF, true, curve)
+	return color and color.a or fallback
 end
 
 -- With the health curves on, the idle fade lives in each curve's full-health point sliding toward the inactive alpha while the wounded point stays put, so a wounded unit never fades and a full one fades on schedule

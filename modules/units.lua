@@ -270,6 +270,12 @@ local function SetBlockColor(self, bar, key, r, g, b)
 	-- This avoids passing secret values into SetStatusBarColor.
 	bar:SetStatusBarColor(1, 1, 1, 1)
 
+	if( bar.regionAlpha ) then
+		bar.regionAlpha = nil
+		if tex then tex:SetAlpha(1) end
+		bar.background:SetAlpha(1)
+	end
+
 	if( not unitCfg.invert ) then
 		-- Filled bar color
 		if tex then
@@ -328,6 +334,33 @@ local function SetBlockColorFromBoolean(self, bar, key, value, colorTrue, colorF
 		if tex then
 			tex:SetVertexColor(fr, fg, fb, fillAlpha)
 		end
+	end
+end
+
+-- Arena prep tint, the class color of a secret spec never leaves Blizzard's delegate, which paints each texture itself
+-- It passes no alpha, so SetBlockColor lays the bar out in white, then the vertex alpha goes to 1 and the region alpha carries ours until SetBlockColor takes the bar back
+local specElements = {}
+local function tintFromArenaSpec(texture, alpha, update, index)
+	texture:SetVertexColor(1, 1, 1, 1)
+	specElements.barTexture = texture
+	update(specElements, index)
+	texture:SetAlpha(alpha)
+end
+
+local function SetBlockColorFromArenaSpec(self, bar, key, update, index)
+	SetBlockColor(self, bar, key, 1, 1, 1)
+	bar.regionAlpha = true
+
+	local alpha = ShadowUF.db.profile.bars.alpha
+	if( ShadowUF.db.profile.units[self.unitType][key].invert ) then
+		tintFromArenaSpec(bar.background, alpha, update, index)
+		return
+	end
+
+	local tex = bar:GetStatusBarTexture()
+	if( tex ) then tintFromArenaSpec(tex, alpha, update, index) end
+	if( not bar.background.overrideColor and not bar.background.backgroundColor ) then
+		tintFromArenaSpec(bar.background, ShadowUF.db.profile.bars.backgroundAlpha, update, index)
 	end
 end
 
@@ -998,6 +1031,28 @@ function Units:ReloadHeader(type)
 		self:SetHeaderAttributes(headerFrames[type], type)
 		ShadowUF.Layout:AnchorFrame(UIParent, headerFrames[type], ShadowUF.db.profile.positions[type])
 		ShadowUF:FireModuleEvent("OnLayoutReload", type)
+	end
+end
+
+-- Screen positions are saved for a UIParent scale of 1 and divided by the current one when anchoring, so the offsets go stale as soon as that scale moves
+function Units:ReloadAnchors()
+	if( InCombatLockdown() ) then
+		ShadowUF:DeferUntilRegen("reloadAnchors", function() self:ReloadAnchors() end)
+		return
+	end
+
+	local positions = ShadowUF.db.profile.positions
+	for frame in pairs(frameList) do
+		if( frame.unitSUF and not frame.isHeaderFrame and not frame.ignoreAnchor ) then
+			ShadowUF.Layout:AnchorFrame(frame.parent or UIParent, frame, positions[frame.unitType])
+		end
+	end
+
+	-- Split raid groups chain on each other, only the first one sits on the saved position
+	for key, header in pairs(headerFrames) do
+		if( key == "raidParent" or not header.splitParent ) then
+			ShadowUF.Layout:AnchorFrame(UIParent, header, positions[header.unitType])
+		end
 	end
 end
 
@@ -1748,7 +1803,7 @@ end
 -- Fill health/power bars and show spec name when unit doesn't exist yet (gates closed)
 function Units:ArenaPreparationUpdate(frame)
 	local specName, r, g, b
-	-- The delegate answers with secret values under PvP restrictions, its bar color is Blizzard's palette gated by the pvpFramesDisplayClassColor cvar
+	-- The delegate answers with secret values under PvP restrictions, a font string takes its spec name but only its update form can paint the bar color (Blizzard's palette, gated by the pvpFramesDisplayClassColor cvar)
 	local getInfo = not frame.configMode and UnitFrameUtil and UnitFrameUtil.GetArenaOpponentSpecDisplayInfo
 	local info
 	if( getInfo ) then
@@ -1757,7 +1812,7 @@ function Units:ArenaPreparationUpdate(frame)
 		if( not ok or not info ) then return end
 	end
 	if( info ) then
-		specName, r, g, b = info.specName, info.barColorR, info.barColorG, info.barColorB
+		specName = info.specName
 	else
 		local specID, gender = GetArenaOpponentSpec(frame.unitID)
 		if( not specID or specID == 0 ) then return end
@@ -1772,7 +1827,9 @@ function Units:ArenaPreparationUpdate(frame)
 	if( frame.healthBar ) then
 		frame.healthBar:SetMinMaxValues(0, 1)
 		frame.healthBar:SetValue(1)
-		if( r ) then
+		if( info ) then
+			SetBlockColorFromArenaSpec(frame, frame.healthBar, "healthBar", UnitFrameUtil.UpdateArenaOpponentSpecDisplay, frame.unitID)
+		elseif( r ) then
 			frame:SetBarColor("healthBar", r, g, b)
 		end
 	end
@@ -1930,6 +1987,13 @@ centralFrame:SetScript("OnEvent", function(self, event, unit, ...)
 		-- Register key change events that need immediate FullUpdate if frame is already visible
 		self:RegisterEvent("PLAYER_TARGET_CHANGED")
 		self:RegisterEvent("PLAYER_FOCUS_CHANGED")
+
+		self:RegisterEvent("UI_SCALE_CHANGED")
+		self:RegisterEvent("DISPLAY_SIZE_CHANGED")
+
+	-- Without "Use UI Scale" the client derives UIParent's scale from the display size, a windowed toggle or a resolution change moves it too
+	elseif( event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" ) then
+		Units:ReloadAnchors()
 
 	-- Handle Target/Focus changes instantly to avoid latency
 	elseif( event == "PLAYER_TARGET_CHANGED" ) then
